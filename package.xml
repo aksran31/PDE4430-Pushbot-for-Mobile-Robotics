@@ -31,6 +31,13 @@
   <exec_depend>diff_drive_controller</exec_depend>
   <exec_depend>position_controllers</exec_depend>
   <exec_depend>teleop_twist_keyboard</exec_depend>
+  <!-- step 4: perception, autopilot, SLAM -->
+  <exec_depend>visualization_msgs</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>slam_toolbox</exec_depend>
+  <exec_depend>nav2_map_server</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
 
   <test_depend>ament_pytest</test_depend>
 
