@@ -1,0 +1,130 @@
+<?xml version="1.0"?>
+<!--
+  webslinger.gazebo.xacro - everything the SIMULATION needs on top of the robot model.
+  (RViz ignores all of it.)  Included at the bottom of webslinger.urdf.xacro.
+
+  1. <ros2_control>: which joints ros2_control drives, what it can command (command interfaces)
+     and what it reads back (state interfaces).  The hardware plugin is the Gazebo one; on a real
+     robot only this plugin would change (to a motor driver).
+       wheels           -> velocity commands (rad/s)   used by diff_drive_controller
+       boom_1/2 + gate  -> position commands (m)        used by cage_controller
+  2. gz_ros2_control plugin: runs the controller_manager INSIDE Gazebo and loads config/controllers.yaml.
+  3. Contact friction for wheels, casters, cradle and gate.
+  4. Sensors: 2-D LiDAR and a colour camera.  Their data reaches ROS through ros_gz_bridge
+     (config/bridge.yaml).
+-->
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro">
+
+  <!-- ===================== 1. ros2_control hardware description ===================== -->
+  <xacro:macro name="cage_joint" params="name lower upper">
+    <joint name="${name}">
+      <command_interface name="position">
+        <param name="min">${lower}</param>
+        <param name="max">${upper}</param>
+      </command_interface>
+      <state_interface name="position">
+        <param name="initial_value">0.0</param>   <!-- spawn stowed: inside the 0.5 m footprint -->
+      </state_interface>
+      <state_interface name="velocity"/>
+    </joint>
+  </xacro:macro>
+
+  <ros2_control name="WebslingerSystem" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware>
+
+    <joint name="left_wheel_joint">
+      <command_interface name="velocity">
+        <param name="min">-10</param>
+        <param name="max">10</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+    <joint name="right_wheel_joint">
+      <command_interface name="velocity">
+        <param name="min">-10</param>
+        <param name="max">10</param>
+      </command_interface>
+      <state_interface name="position"/>
+      <state_interface name="velocity"/>
+    </joint>
+
+    <xacro:cage_joint name="boom_1_joint" lower="0.0" upper="${boom_stroke}"/>
+    <xacro:cage_joint name="boom_2_joint" lower="0.0" upper="${boom_stroke}"/>
+    <xacro:cage_joint name="gate_joint" lower="0.0" upper="${gate_drop_max}"/>
+  </ros2_control>
+
+  <!-- ===================== 2. controller_manager inside Gazebo ===================== -->
+  <gazebo>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(find bay_pusher)/config/controllers.yaml</parameters>
+    </plugin>
+  </gazebo>
+
+  <!-- ===================== 3. Friction ===================== -->
+  <!-- Drive wheels grip; casters are frictionless balls so they never drag. -->
+  <gazebo reference="left_wheel_link"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
+  <gazebo reference="right_wheel_link"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
+  <gazebo reference="front_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  <gazebo reference="rear_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  <!-- Slippery cradle and gate: an object pushed off-centre slides into the bottom of the V
+       instead of being dragged sideways by friction (matters most for the cylinder). -->
+  <gazebo reference="cradle_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <gazebo reference="gate_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+
+  <!-- ===================== 4. Sensors ===================== -->
+  <!-- 2-D LiDAR: 720 rays (0.5 deg), scan plane at 0.37 m.  Sees the bay walls (0.5 m high),
+       the obstacles, the cylinder and the large sphere.  The small sphere (0.2 m) is BELOW the plane:
+       the camera finds that one. -->
+  <gazebo reference="lidar_link">
+    <sensor name="lidar" type="gpu_lidar">
+      <gz_frame_id>lidar_link</gz_frame_id>   <!-- so RViz can place the scan -->
+      <topic>scan</topic>
+      <update_rate>10</update_rate>
+      <always_on>true</always_on>
+      <visualize>true</visualize>
+      <lidar>
+        <scan>
+          <horizontal>
+            <samples>720</samples>
+            <resolution>1</resolution>
+            <min_angle>${-pi}</min_angle>
+            <max_angle>${pi}</max_angle>
+          </horizontal>
+          <vertical>
+            <samples>1</samples>
+            <resolution>1</resolution>
+            <min_angle>0</min_angle>
+            <max_angle>0</max_angle>
+          </vertical>
+        </scan>
+        <!-- min 0.12 m: the mast is 0.06 m behind the LiDAR, so those rays read "too close" and are
+             dropped instead of showing the robot's own mast as an obstacle -->
+        <range><min>0.12</min><max>10.0</max><resolution>0.01</resolution></range>
+        <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise>
+      </lidar>
+    </sensor>
+  </gazebo>
+
+  <!-- Colour camera ("spider eyes"): 640x480, 80 deg wide, looking 0.4 rad down.
+       Images are stamped in camera_optical_link (z forward, x right, y down: the ROS camera convention). -->
+  <gazebo reference="camera_link">
+    <sensor name="camera" type="camera">
+      <gz_frame_id>camera_optical_link</gz_frame_id>
+      <topic>camera/image</topic>
+      <camera_info_topic>camera/camera_info</camera_info_topic>
+      <update_rate>15</update_rate>
+      <always_on>true</always_on>
+      <visualize>false</visualize>
+      <camera>
+        <horizontal_fov>1.396</horizontal_fov>
+        <image><width>640</width><height>480</height><format>R8G8B8</format></image>
+        <clip><near>0.05</near><far>15.0</far></clip>
+        <noise><type>gaussian</type><mean>0.0</mean><stddev>0.005</stddev></noise>
+      </camera>
+    </sensor>
+  </gazebo>
+
+</robot>

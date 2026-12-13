@@ -1,0 +1,70 @@
+# ros2_control controllers for Webslinger.
+#
+# The controller_manager runs inside Gazebo (gz_ros2_control plugin, urdf/webslinger.gazebo.xacro)
+# and reads this file.  launch/simulation.launch.py then starts ("spawns") each controller.
+#
+#   ros2 control list_controllers            what is loaded / active
+#   ros2 control list_hardware_interfaces    what each joint can be commanded with
+
+controller_manager:
+  ros__parameters:
+    update_rate: 100  # Hz
+
+    # Reads every joint's state interfaces -> publishes /joint_states (robot_state_publisher turns
+    # that into TF, so RViz shows the wheels turning and the boom/gate moving)
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+
+    # Twist (forward speed + turn rate) -> left/right wheel speeds, and wheel encoders -> /odom
+    diff_drive_controller:
+      type: diff_drive_controller/DiffDriveController
+
+    # The cage: one position command per joint, sent as a Float64MultiArray in this order:
+    #   [boom_1_joint, boom_2_joint, gate_joint]   (metres)
+    cage_controller:
+      type: position_controllers/JointGroupPositionController
+
+
+diff_drive_controller:
+  ros__parameters:
+    left_wheel_names: ["left_wheel_joint"]
+    right_wheel_names: ["right_wheel_joint"]
+
+    # Must match the URDF: 2 x wheel_y and wheel_r in webslinger.urdf.xacro
+    wheel_separation: 0.40
+    wheel_radius: 0.05
+
+    odom_frame_id: odom
+    base_frame_id: base_footprint
+    enable_odom_tf: true
+    publish_rate: 50.0
+    open_loop: false
+    pose_covariance_diagonal: [0.001, 0.001, 1000000.0, 1000000.0, 1000000.0, 0.01]
+    twist_covariance_diagonal: [0.001, 0.001, 1000000.0, 1000000.0, 1000000.0, 0.01]
+
+    # Stop the wheels if no command arrives for this long (seconds) - a basic safety net
+    cmd_vel_timeout: 0.5
+
+    # Gentle limits: the robot is tall (boom at 0.86 m) and carries objects in a cage.
+    # Accuracy is marked, not speed.
+    linear.x.has_velocity_limits: true
+    linear.x.max_velocity: 0.4
+    linear.x.min_velocity: -0.3
+    linear.x.has_acceleration_limits: true
+    linear.x.max_acceleration: 0.6
+    linear.x.min_acceleration: -0.6
+    angular.z.has_velocity_limits: true
+    angular.z.max_velocity: 1.2
+    angular.z.min_velocity: -1.2
+    angular.z.has_acceleration_limits: true
+    angular.z.max_acceleration: 2.0
+    angular.z.min_acceleration: -2.0
+
+
+cage_controller:
+  ros__parameters:
+    joints:
+      - boom_1_joint
+      - boom_2_joint
+      - gate_joint
+    interface_name: position

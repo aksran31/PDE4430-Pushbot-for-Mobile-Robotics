@@ -385,8 +385,16 @@
     <origin xyz="${cam_x} 0 ${cam_z - wheel_r}" rpy="0 ${cam_pitch} 0"/>
   </joint>
 
-  <!-- STEP 2 adds the simulation parts here (ros2_control, Gazebo plugins, sensors):
+  <!-- optical frame: same place as camera_link, rotated to the ROS camera convention
+       (z forward, x right, y down).  Images are stamped in this frame (step 4 uses it). -->
+  <link name="camera_optical_link"/>
+  <joint name="camera_optical_joint" type="fixed">
+    <parent link="camera_link"/>
+    <child link="camera_optical_link"/>
+    <origin xyz="0 0 0" rpy="${-pi/2} 0 ${-pi/2}"/>
+  </joint>
+
+  <!-- ===================== Simulation: ros2_control, friction, sensors ===================== -->
   <xacro:include filename="$(find bay_pusher)/urdf/webslinger.gazebo.xacro"/>
-  -->
 
 </robot>

@@ -1,0 +1,35 @@
+# ros_gz_bridge configuration for Webslinger: each entry links one Gazebo topic to one ROS 2 topic.
+#
+# Only the clock and the sensors cross the bridge.  Driving, odometry, joint states and the cage
+# go through ros2_control, which already speaks ROS.
+# Deliberately NOT bridged: /model/<object>/pose (ground truth) - the brief says the robot must not use it.
+#
+#   gz topic -l          Gazebo topics
+#   ros2 topic list      ROS topics
+
+# Simulation time: every node launched with use_sim_time:=true reads this
+- ros_topic_name: "/clock"
+  gz_topic_name: "/clock"
+  ros_type_name: "rosgraph_msgs/msg/Clock"
+  gz_type_name: "gz.msgs.Clock"
+  direction: GZ_TO_ROS
+
+# LiDAR
+- ros_topic_name: "/scan"
+  gz_topic_name: "/scan"
+  ros_type_name: "sensor_msgs/msg/LaserScan"
+  gz_type_name: "gz.msgs.LaserScan"
+  direction: GZ_TO_ROS
+
+# Camera image + its calibration (focal length, image size) for step 4
+- ros_topic_name: "/camera/image"
+  gz_topic_name: "/camera/image"
+  ros_type_name: "sensor_msgs/msg/Image"
+  gz_type_name: "gz.msgs.Image"
+  direction: GZ_TO_ROS
+
+- ros_topic_name: "/camera/camera_info"
+  gz_topic_name: "/camera/camera_info"
+  ros_type_name: "sensor_msgs/msg/CameraInfo"
+  gz_type_name: "gz.msgs.CameraInfo"
+  direction: GZ_TO_ROS

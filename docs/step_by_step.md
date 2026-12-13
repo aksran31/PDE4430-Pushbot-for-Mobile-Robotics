@@ -208,3 +208,131 @@ git push
 | RViz shows no robot, "No transform from ..." | the slider window is not running: install `ros-jazzy-joint-state-publisher-gui` |
 | RViz window black or flickering in WSL | `export LIBGL_ALWAYS_SOFTWARE=1` then launch again |
 | xacro error with a line number | a typo in the xacro: the message names the property or tag |
+
+---
+
+## Step 2 - Gazebo, driving and the cage joints (ros2_control)
+
+### The idea
+
+RViz only **draws** the robot. Gazebo **simulates** it: gravity, contacts, friction, motors and sensors.
+Like the course PushBot, Webslinger's motors are driven through **ros2_control**:
+
+```
+   you / later your nodes                          inside Gazebo
+ ─────────────────────────                  ─────────────────────────────────────────────
+  /cmd_vel (TwistStamped) ──► diff_drive_controller ──► left/right_wheel_joint  (velocity)
+                              │ wheel encoders ──► /odom + TF odom→base_footprint
+  /cage_controller/commands ──► cage_controller ──► boom_1, boom_2, gate      (position)
+  (Float64MultiArray)
+                              joint_state_broadcaster ──► /joint_states ──► robot_state_publisher ──► TF
+  LiDAR, camera (Gazebo sensors) ──► ros_gz_bridge ──► /scan, /camera/image, /camera/camera_info, /clock
+```
+
+* **controller_manager** runs *inside* Gazebo (the `gz_ros2_control` plugin in `webslinger.gazebo.xacro`) and reads
+  `config/controllers.yaml`.
+* The `<ros2_control>` block lists each joint and what can be **commanded** (wheels: velocity, cage: position)
+  and what is **read back** (position, velocity).
+* **Controllers** are plug-ins that turn a ROS message into joint commands. `diff_drive_controller` does the wheel
+  maths (wheel_separation 0.40 m, wheel_radius 0.05 m: these **must** match the URDF). `cage_controller`
+  (a `JointGroupPositionController`) takes 3 numbers: `[boom_1, boom_2, gate]` in metres.
+* **ros_gz_bridge** copies the clock and sensor topics from Gazebo's own transport to ROS. The objects' ground-truth
+  pose topics are **not** bridged, because rule 1 says the robot must not use them.
+* `use_sim_time: True` on every node makes them use Gazebo's clock instead of the PC clock.
+
+### Files in this step
+
+| File | What it is |
+|---|---|
+| `urdf/webslinger.gazebo.xacro` | ros2_control joints, gz_ros2_control plugin, friction, LiDAR + camera |
+| `urdf/webslinger.urdf.xacro` | now includes the file above, and adds `camera_optical_link` |
+| `config/controllers.yaml` | joint_state_broadcaster, diff_drive_controller, cage_controller |
+| `config/bridge.yaml` | clock, `/scan`, `/camera/image`, `/camera/camera_info` |
+| `launch/simulation.launch.py` | world + robot on the start pad + controllers + bridge + RViz |
+| `config/sim.rviz` | RViz with robot, laser scan and camera image |
+| `package.xml` | simulation dependencies |
+
+### Commands (WSL)
+
+```bash
+# once: Gazebo <-> ROS packages, ros2_control controllers, keyboard teleop
+sudo apt install ros-jazzy-ros-gz ros-jazzy-gz-ros2-control ros-jazzy-ros2-controllers \
+                 ros-jazzy-teleop-twist-keyboard
+
+cd ~/ros2_ws
+colcon build --symlink-install          # builds bay_pusher AND assessment_bay (the world)
+source install/setup.bash
+ros2 launch bay_pusher simulation.launch.py
+```
+
+The Gazebo window opens with the arena. About 5 s later the objects appear and Webslinger is on the light-blue pad,
+facing the bay. In the terminal, wait for three lines like
+`Configured and activated joint_state_broadcaster` / `diff_drive_controller` / `cage_controller`.
+
+**Drive it** (second terminal, `source ~/ros2_ws/install/setup.bash` first):
+
+```bash
+ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true
+```
+
+`i` forward, `,` back, `j`/`l` turn, `k` stop. Press `z` a few times first to slow down. Keep that terminal selected
+while you type. (`stamped:=true` because Jazzy's diff_drive_controller expects `TwistStamped`.)
+
+**Move the cage by hand** (third terminal). The 3 numbers are `[boom_1, boom_2, gate]`. Both boom stages always get the same value.
+
+```bash
+# stowed (spawn pose)
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.0, 0.0, 0.0]}"
+
+# LARGE sphere: 1) boom out, gate still UP     2) then drop the gate to the sphere's equator
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.0]}"
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.40]}"
+
+# SMALL sphere or CYLINDER: 1) short reach, gate up   2) gate down low
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.085, 0.085, 0.0]}"
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.085, 0.085, 0.59]}"
+
+# release: lift the gate (then reverse away)
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.0]}"
+```
+
+Always send it in **two** commands: boom first, gate second. The controller moves all three joints at the same
+time, so a single `[0.294, 0.294, 0.40]` from stowed would drop the gate *while* the boom is still sliding, and the gate
+would land on top of the sphere. Step 3's cage node does this sequencing for you.
+
+**First real test (this is the minimum pass, so film it):** drive into the large sphere (straight ahead of the pad,
+at (2.2, 0)) until it sits in the V, send the two large-sphere commands, drive to the bay opening and through it,
+lift the gate and reverse out.
+
+### Look inside (worth knowing for the video and the documentation)
+
+```bash
+ros2 control list_controllers              # 3 controllers, all "active"
+ros2 control list_hardware_interfaces      # wheel .../velocity and boom/gate .../position [claimed]
+ros2 topic list                            # /cmd_vel /odom /scan /camera/image /joint_states /tf ...
+ros2 topic echo /odom --field pose.pose.position    # moves as you drive
+ros2 topic hz /scan                        # about 10 Hz
+rqt_graph                                  # the node/topic diagram for your README
+gz topic -l                                # Gazebo's own topics (the bridge copies some of them)
+```
+
+### Commit
+
+```bash
+git add urdf/ config/ launch/simulation.launch.py package.xml docs/step_by_step.md
+git status
+git commit -m "Simulate Webslinger in assessment_bay: ros2_control drive + cage, LiDAR, camera, bridge"
+git push
+```
+
+### If something goes wrong
+
+| Symptom | Cause / fix |
+|---|---|
+| `package 'assessment_bay' not found` | the world repo must be in `~/ros2_ws/src` and built (`colcon build` without `--packages-select`) |
+| Gazebo black / flickering / crashes in WSL | keep the default `render_engine:=ogre`; still bad: `export LIBGL_ALWAYS_SOFTWARE=1` before launching (slower but works) |
+| `Could not contact service /controller_manager/...` | the robot was not spawned (read the `create` lines above), or the gz_ros2_control package is missing |
+| Robot does not move with teleop | forgot `-p stamped:=true`, or the teleop terminal is not the selected window |
+| Robot drives backwards / spins | wheel_separation / wheel_radius in controllers.yaml must match the URDF |
+| `/scan` or camera empty in RViz | `ros2 topic hz /scan`: if nothing arrives, the bridge is not running or the topic names differ (`gz topic -l`) |
+| Everything is very slow | normal for WSL + software rendering. Close RViz (`rviz:=false`) when you only need Gazebo |
