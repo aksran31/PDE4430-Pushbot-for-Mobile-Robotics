@@ -11,13 +11,20 @@ handy for the small corrections the brief marks.
     Q / E                       curve forward-left / right (hold)
     space                       stop now
     + / -                       speed gear up / down (slow, normal, fast)
-    1 / 2                       cage small sphere or cylinder / cage large sphere
+    C / B                       CAGE the small sphere or cylinder / the BIG sphere.  The robot stops; the
+                                net goes out PAST the object, drops, and is pulled in round it.
     R                           release (gate up)
     T                           tuck (gate up, boom in)
+    1 / 2 / 3                   AUTOPILOT: small sphere / large sphere / cylinder - find it with the
+                                camera, cage it, carry it into the bay, release it, back out.
+    4                           AUTOPILOT: all three, one after the other.
+    5 / 0                       AUTOPILOT: drive to the bay entrance / back home to the start pad.
+                                Any drive key or space takes back control.
 """
 
 # (linear m/s, angular rad/s) per gear - slow is for lining up and seating objects in the V
-GEARS = ((0.08, 0.35), (0.15, 0.6), (0.25, 0.9))
+GEARS = ((0.10, 0.40), (0.22, 0.65), (0.35, 0.90))
+CARRY_TURN_LIMIT = 0.45                 # rad/s while the big sphere is caged: faster turns can fling it out
 GEAR_NAMES = ('slow', 'normal', 'fast')
 
 # key -> (forward sign, turn sign).  Arrow keys arrive as escape sequences and are mapped by the console.
@@ -28,8 +35,13 @@ DRIVE_KEYS = {
     'd': (0, -1), 'right': (0, -1),
     'q': (1, 1), 'e': (1, -1),          # forward while turning: a gentle curve
 }
-CAGE_KEYS = {'1': 'cage_small', '2': 'cage_large', 'r': 'release', 't': 'stow'}
+CAGE_KEYS = {'c': 'cage_small', 'b': 'cage_large', 'r': 'release', 't': 'stow'}
+CREEP_KEYS = ()                         # (v4 crept forward while caging; the v5 pull-in cage needs no creep)
+AUTO_KEYS = {'1': 'deliver_small', '2': 'deliver_large', '3': 'deliver_cylinder', '4': 'deliver_all',
+             '5': 'go_bay', '0': 'go_home'}
 REVERSE_SCALE = 0.7                     # reverse a little slower than forward
+CREEP_SPEED = 0.04                      # m/s while the cage closes (keys C / B)
+CREEP_MAX_TIME = 8.0                    # s: never creep longer than this, whatever happens
 CURVE_TURN_SCALE = 0.6                  # Q/E turn gentler than A/D
 
 
@@ -41,11 +53,14 @@ class DriveKeys:
         self.gear = gear
         self._motion = (0, 0)                # (forward sign, turn sign) of the held key
         self._last_press = None
+        self._creep_since = None             # time the cage-assist creep started, or None
 
     def press(self, key, now):
-        """Handle one key. Returns a cage command string, or None."""
+        """Handle one key.  Returns None, a cage command ('cage_small' / 'cage_large' / 'release' / 'stow'),
+        or an autopilot command prefixed 'auto:' ('auto:deliver_large' ...)."""
         key = key.lower() if len(key) == 1 else key
         if key in DRIVE_KEYS:
+            self._creep_since = None         # any drive key takes over from the creep
             self._motion, self._last_press = DRIVE_KEYS[key], now
         elif key == ' ':
             self.stop()
@@ -54,15 +69,39 @@ class DriveKeys:
         elif key in ('-', '_'):
             self.gear = max(self.gear - 1, 0)
         elif key in CAGE_KEYS:
-            self.stop()                      # never drive and move the cage on the same key press
+            self.stop()
+            if key in CREEP_KEYS:            # closing the cage: creep so the object stays in the V
+                self._creep_since = now
             return CAGE_KEYS[key]
+        elif key in AUTO_KEYS:
+            self.stop()                      # the autopilot drives from now on
+            return 'auto:' + AUTO_KEYS[key]
         return None
 
-    def stop(self):
-        self._motion, self._last_press = (0, 0), None
+    @staticmethod
+    def takes_control(key):
+        """True for keys that mean "I am driving now" (they cancel a running autopilot)."""
+        key = key.lower() if len(key) == 1 else key
+        return key in DRIVE_KEYS or key == ' '
 
-    def twist(self, now):
-        """(linear, angular) to send now: the held key's motion, or zero once the key is released."""
+    def stop(self):
+        self._motion, self._last_press, self._creep_since = (0, 0), None, None
+
+    def end_creep(self):
+        """Called when the cage reports it has finished (CAGED / BLOCKED / STUCK ...)."""
+        self._creep_since = None
+
+    @property
+    def creeping(self):
+        return self._creep_since is not None
+
+    def twist(self, now, turn_limit=None):
+        """(linear, angular) to send now: creep, the held key's motion, or zero once the key is released.
+        ``turn_limit`` caps the turn rate (the console passes CARRY_TURN_LIMIT while the big sphere is caged)."""
+        if self._creep_since is not None:
+            if now - self._creep_since < CREEP_MAX_TIME:
+                return CREEP_SPEED, 0.0
+            self._creep_since = None
         if self._last_press is None or now - self._last_press > self.hold_timeout:
             self._motion = (0, 0)
             return 0.0, 0.0
@@ -70,6 +109,8 @@ class DriveKeys:
         lin_max, ang_max = GEARS[self.gear]
         lin = fwd * lin_max * (REVERSE_SCALE if fwd < 0 else 1.0)
         ang = turn * ang_max * (CURVE_TURN_SCALE if fwd else 1.0)
+        if turn_limit is not None:
+            ang = max(-turn_limit, min(turn_limit, ang))
         return lin, ang
 
     @property
