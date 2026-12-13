@@ -67,7 +67,8 @@
   <!-- Drive wheels grip; casters are frictionless balls so they never drag. -->
   <gazebo reference="left_wheel_link"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
   <gazebo reference="right_wheel_link"><mu1>1.0</mu1><mu2>1.0</mu2></gazebo>
-  <gazebo reference="front_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  <gazebo reference="front_left_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
+  <gazebo reference="front_right_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
   <gazebo reference="rear_caster_link"><mu1>0.0</mu1><mu2>0.0</mu2></gazebo>
   <!-- Slippery cradle and gate: an object pushed off-centre slides into the bottom of the V
        instead of being dragged sideways by friction (matters most for the cylinder). -->
@@ -105,6 +106,17 @@
         <range><min>0.12</min><max>10.0</max><resolution>0.01</resolution></range>
         <noise><type>gaussian</type><mean>0.0</mean><stddev>0.01</stddev></noise>
       </lidar>
+    </sensor>
+  </gazebo>
+
+  <!-- IMU on the chassis: lets the robot notice if it starts to TIP (auto_pilot stops and lifts the net).
+       Uses the world's gz-sim-imu-system plugin. -->
+  <gazebo reference="chassis_link">
+    <sensor name="imu" type="imu">
+      <gz_frame_id>chassis_link</gz_frame_id>
+      <topic>imu</topic>
+      <update_rate>50</update_rate>
+      <always_on>true</always_on>
     </sensor>
   </gazebo>
 

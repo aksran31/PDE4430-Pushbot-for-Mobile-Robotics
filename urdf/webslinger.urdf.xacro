@@ -1,25 +1,32 @@
 <?xml version="1.0"?>
 <!--
-  WEBSLINGER - Spider-themed "Web-Drop Cage" robot for PDE4430 (assessment_bay world).
+  WEBSLINGER (v3) - Spider-themed "web cage" robot for PDE4430 (assessment_bay world).
 
-  Idea (top view, x forward):                       side view:
-                                                       boom (telescopes along x) ====o mast
-            gate  ====                                                  | web line
-          (drops down                                            gate [#]  |
-           in front)   O  <- object                                     O  object
-                     \   /                                         \___/  V cradle
-                      \ /   V cradle (fixed)                      [ chassis ]
-                    [chassis]
+  Top view (x forward):                              Side view:
+                 ___                                   boom (2 telescoping stages)
+         web    /   \   V-shaped "web net" gate       ======================o mast      0.86 m
+         net   | (O) |  (drops in front of the            web line |       |
+                \   /                                   net gate [#]        |
+          V      \ /    fixed V cradle                        ( O )  \__/ V cradle
+              [chassis]                                    [   chassis   ]
 
-  * FIXED V CRADLE at the front centres every object (spheres roll into the V, the cylinder slides in).
-  * TELESCOPING BOOM (2 prismatic stages, high above the 0.6 m sphere) sets how far ahead the gate is.
-  * DROP GATE ("web line") slides DOWN in front of the object -> the object is CAGED between the V arms
-    and the gate.  No squeezing and no friction needed; nothing attaches the object (rule 2 of the brief).
-  * Stowed (all joints = 0) the whole robot fits inside a 0.42 m x 0.44 m box (limit 0.5 x 0.5).
-    tools/check_footprint.py proves it from the expanded URDF.
+  * FIXED V CRADLE at the front: every object pushed into it rolls / slides to the middle.
+  * TELESCOPING BOOM (two prismatic stages, always commanded together) carries the net out above the object.
+  * V-SHAPED "WEB NET" GATE drops in CLEAR SPACE beyond the object, then the boom PULLS IT BACK until it
+    closes snugly round the object (it can never land on top of it, and a half-seated object is pulled in).  Cradle V behind + net V in front = a closed
+    diamond round the object at its height: it cannot roll out sideways (the flat gate of v1 let the big
+    sphere roll round its edge).  Nothing squeezes and nothing attaches the object (rule 2 of the brief).
+      - large sphere: net at its equator (0.30 m)
+      - small sphere and cylinder: net low (0.10 m), under the cylinder's centre of mass
+  * Stability: 4 kg chassis (low centre of mass), front casters at the corners, cheek plates that close the
+    pocket between the V and the wheels, and a weak (10 N) gate that cannot lever the robot up.
+  * Stowed (all joints = 0) it fits a 0.43 m x 0.46 m box (limit 0.5 x 0.5): tools/check_footprint.py.
+
+  History: v1 had a flat gate (big sphere escaped round it) and tipped over; "Lite" (git history) only
+  pushed the big sphere.  The original v1 files are on the git branch backup/tall-webslinger.
 
   Colours: the small sphere is RED and the large sphere is BLUE, so red/blue are only used on parts the
-  camera cannot see (chassis, mast).  Everything in front of the camera is black with white "web" lines.
+  camera cannot see (chassis, mast, rail).  Everything in front of the camera is black with white "web" lines.
 
   Frames (REP 103): x forward, y left, z up.  base_footprint is on the ground under the wheel axle,
   base_link is on the axle (wheel_r above ground).  Heights in the comments are ABOVE THE GROUND;
@@ -50,32 +57,39 @@
   <xacro:property name="cr_t" value="0.015"/>
   <xacro:property name="cr_z0" value="0.04"/>
   <xacro:property name="cr_z1" value="0.34"/>
+  <!-- cheek plates (outside each arm, from just in front of the wheel to the lip), ground height 0.02 .. 0.16 -->
+  <xacro:property name="cheek_x0" value="0.06"/>
+  <xacro:property name="cheek_y" value="0.215"/>
+  <xacro:property name="cheek_z0" value="0.02"/>
+  <xacro:property name="cheek_z1" value="0.16"/>
   <!-- mast (rear), sensors -->
   <xacro:property name="mast_x" value="-0.16"/>
   <xacro:property name="mast_s" value="0.04"/>
-  <xacro:property name="mast_top" value="0.915"/>          <!-- ground height of the top of the mast -->
+  <xacro:property name="mast_top" value="0.915"/>         <!-- ground height of the top of the mast -->
   <xacro:property name="lidar_x" value="-0.08"/>
-  <xacro:property name="lidar_z" value="0.37"/>           <!-- scan plane: above cradle + gate tops (0.34) -->
+  <xacro:property name="lidar_z" value="0.37"/>           <!-- scan plane: above the cradle top (0.34) -->
   <xacro:property name="cam_x" value="-0.13"/>
   <xacro:property name="cam_z" value="0.52"/>
   <xacro:property name="cam_pitch" value="0.40"/>         <!-- rad, positive = looking down -->
-  <!-- boom: two telescoping stages, each len boom_len and stroke boom_stroke -->
-  <xacro:property name="boom_z" value="0.86"/>            <!-- boom centre-line height: above the 0.6 m sphere -->
-  <xacro:property name="boom_len" value="0.37"/>
-  <xacro:property name="boom_stroke" value="0.32"/>
-  <xacro:property name="rail_len" value="0.38"/>             <!-- fixed rail on the mast top: x -0.18 .. 0.20 -->
-  <!-- gate plate -->
-  <xacro:property name="gate_t" value="0.02"/>
-  <xacro:property name="gate_w" value="0.36"/>
-  <xacro:property name="gate_h" value="0.10"/>
-  <xacro:property name="gate_up_z" value="0.69"/>         <!-- plate centre when raised: bottom 0.64 > sphere top 0.60 -->
-  <xacro:property name="gate_drop_max" value="0.60"/>     <!-- lowest plate centre = 0.09 m -->
+  <!-- boom: two telescoping stages, each boom_len long with boom_stroke of travel.  Its centre line is above
+       the 0.6 m sphere so the raised net can pass over it. -->
+  <xacro:property name="boom_z" value="0.86"/>
+  <xacro:property name="boom_len" value="0.36"/>          <!-- stowed: x -0.16 .. 0.20 -->
+  <xacro:property name="boom_stroke" value="0.36"/>
+  <xacro:property name="rail_len" value="0.38"/>          <!-- fixed rail on the mast top: x -0.18 .. 0.20 -->
+  <!-- V-shaped "web net" gate: a centre plate plus two arms swept back towards the robot -->
+  <xacro:property name="gate_t" value="0.012"/>
+  <xacro:property name="gate_h" value="0.16"/>
+  <xacro:property name="net_half" value="0.10"/>          <!-- centre plate |y| -->
+  <xacro:property name="net_tip_y" value="0.225"/>        <!-- arm tips |y| (stowed footprint +-0.23) -->
+  <xacro:property name="net_sweep" value="0.09"/>         <!-- arm tips are this far behind the centre plate -->
+  <xacro:property name="gate_up_z" value="0.72"/>         <!-- net centre raised: bottom 0.64 > sphere top 0.60 -->
+  <xacro:property name="gate_drop_max" value="0.64"/>     <!-- lowest net centre = 0.08 m -->
 
   <!-- derived -->
   <xacro:property name="cr_len" value="${sqrt((cr_lx-cr_ax)**2 + cr_ly**2)}"/>
   <xacro:property name="cr_yaw" value="${atan2(cr_ly, cr_lx-cr_ax)}"/>
   <xacro:property name="cr_h" value="${cr_z1 - cr_z0}"/>
-  <xacro:property name="boom_x0" value="${mast_x}"/>      <!-- rear end of both boom stages when stowed -->
 
   <!-- ===================== Materials ===================== -->
   <material name="spidey_red"> <color rgba="0.80 0.08 0.10 1"/></material>
@@ -112,7 +126,8 @@
     <collision>
       <geometry><box size="${ch_x1-ch_x0} ${ch_w} ${ch_z1-ch_z0}"/></geometry>
     </collision>
-    <xacro:inertial_box mass="3.0" x="${ch_x1-ch_x0}" y="${ch_w}" z="${ch_z1-ch_z0}">
+    <!-- 4 kg: most of the robot's mass sits low (batteries/ballast), keeping the centre of mass down -->
+    <xacro:inertial_box mass="4.0" x="${ch_x1-ch_x0}" y="${ch_w}" z="${ch_z1-ch_z0}">
       <origin xyz="0 0 0"/>
     </xacro:inertial_box>
   </link>
@@ -148,8 +163,8 @@
   <xacro:wheel side="left" reflect="1"/>
   <xacro:wheel side="right" reflect="-1"/>
 
-  <!-- ===================== Casters (front + rear, frictionless spheres) ===================== -->
-  <xacro:macro name="caster" params="name x">
+  <!-- ===================== Casters (frictionless spheres) ===================== -->
+  <xacro:macro name="caster" params="name x y">
     <link name="${name}_caster_link">
       <visual><geometry><sphere radius="${caster_r}"/></geometry><material name="steel"/></visual>
       <collision><geometry><sphere radius="${caster_r}"/></geometry></collision>
@@ -158,11 +173,14 @@
     <joint name="${name}_caster_joint" type="fixed">
       <parent link="base_link"/>
       <child link="${name}_caster_link"/>
-      <origin xyz="${x} 0 ${caster_r - wheel_r}"/>
+      <origin xyz="${x} ${y} ${caster_r - wheel_r}"/>
     </joint>
   </xacro:macro>
-  <xacro:caster name="front" x="0.08"/>
-  <xacro:caster name="rear" x="-0.16"/>
+  <!-- Two front casters out at the corners + one rear: a wide support area, so the tall robot cannot
+       roll over sideways (with both casters on the centre line it was only ~5 cm wide at the front). -->
+  <xacro:caster name="front_left" x="0.09" y="0.12"/>
+  <xacro:caster name="front_right" x="0.09" y="-0.12"/>
+  <xacro:caster name="rear" x="-0.17" y="0"/>
 
   <!-- ===================== V cradle ("web" pocket, fixed) ===================== -->
   <!-- One arm = a plate from the apex to a lip.  sign = +1 left arm, -1 right arm. -->
@@ -182,6 +200,18 @@
     <xacro:strand sign="${sign}" z="${cr_z1 - 0.004}"/>
   </xacro:macro>
 
+  <xacro:macro name="cheek" params="sign">
+    <visual>
+      <origin xyz="${(cheek_x0 + cr_lx)/2} ${sign*cheek_y} ${(cheek_z0 + cheek_z1)/2 - wheel_r}"/>
+      <geometry><box size="${cr_lx - cheek_x0} 0.01 ${cheek_z1 - cheek_z0}"/></geometry>
+      <material name="suit_black"/>
+    </visual>
+    <collision>
+      <origin xyz="${(cheek_x0 + cr_lx)/2} ${sign*cheek_y} ${(cheek_z0 + cheek_z1)/2 - wheel_r}"/>
+      <geometry><box size="${cr_lx - cheek_x0} 0.01 ${cheek_z1 - cheek_z0}"/></geometry>
+    </collision>
+  </xacro:macro>
+
   <xacro:macro name="strand" params="sign z">
     <visual>
       <origin xyz="${(cr_ax+cr_lx)/2} ${sign*cr_ly/2} ${z - wheel_r}" rpy="0 0 ${sign*cr_yaw}"/>
@@ -193,6 +223,10 @@
   <link name="cradle_link">
     <xacro:cradle_arm sign="1"/>
     <xacro:cradle_arm sign="-1"/>
+    <!-- cheek plates: close the wedge between the OUTSIDE of each V arm and the front of the wheel.
+         Without them a 0.2 m object fits in that pocket and the wheel climbs onto it. -->
+    <xacro:cheek sign="1"/>
+    <xacro:cheek sign="-1"/>
     <!-- bracket joining the apex to the chassis front -->
     <visual>
       <origin xyz="${(ch_x1+cr_ax)/2} 0 ${(cr_z0+cr_z1)/2 - wheel_r}"/>
@@ -213,7 +247,7 @@
     <origin xyz="0 0 0"/>
   </joint>
 
-  <!-- ===================== Mast (red, behind the camera) ===================== -->
+  <!-- ===================== Mast (red, behind the camera) + boom rail ===================== -->
   <link name="mast_link">
     <visual>
       <origin xyz="0 0 ${(mast_top + ch_z1)/2 - wheel_r}"/>
@@ -224,7 +258,7 @@
       <origin xyz="0 0 ${(mast_top + ch_z1)/2 - wheel_r}"/>
       <geometry><box size="${mast_s} ${mast_s} ${mast_top - ch_z1}"/></geometry>
     </collision>
-    <!-- top rail: boom stage 1 hangs under it and slides forward along it (overlap is kept at full reach) -->
+    <!-- top rail: boom stage 1 hangs under it and slides forward along it -->
     <visual>
       <origin xyz="${rail_len/2 - 0.02} 0 ${boom_z + 0.04 - wheel_r}"/>
       <geometry><box size="${rail_len} 0.07 0.035"/></geometry>
@@ -234,7 +268,7 @@
       <origin xyz="${rail_len/2 - 0.02} 0 ${boom_z + 0.04 - wheel_r}"/>
       <geometry><box size="${rail_len} 0.07 0.035"/></geometry>
     </collision>
-    <xacro:inertial_box mass="0.4" x="${mast_s}" y="${mast_s}" z="${mast_top - ch_z1}">
+    <xacro:inertial_box mass="0.35" x="${mast_s}" y="${mast_s}" z="${mast_top - ch_z1}">
       <origin xyz="0 0 ${(mast_top + ch_z1)/2 - wheel_r}"/>
     </xacro:inertial_box>
   </link>
@@ -245,8 +279,8 @@
   </joint>
 
   <!-- ===================== Telescoping boom (2 prismatic stages along x) ===================== -->
-  <!-- Stage 1 slides out of a sleeve on the mast top; stage 2 slides out of stage 1.
-       The controller always commands both stages to the same value (half the reach each). -->
+  <!-- Stage 1 slides along the rail; stage 2 slides out of stage 1.  web_cage always commands both
+       stages to the same value (half the reach each). -->
   <link name="boom_1_link">
     <visual>
       <origin xyz="${boom_len/2} 0 0"/>
@@ -257,16 +291,16 @@
       <origin xyz="${boom_len/2} 0 0"/>
       <geometry><box size="${boom_len} 0.06 0.045"/></geometry>
     </collision>
-    <xacro:inertial_box mass="0.25" x="${boom_len}" y="0.06" z="0.045">
+    <xacro:inertial_box mass="0.2" x="${boom_len}" y="0.06" z="0.045">
       <origin xyz="${boom_len/2} 0 0"/>
     </xacro:inertial_box>
   </link>
   <joint name="boom_1_joint" type="prismatic">
     <parent link="base_link"/>
     <child link="boom_1_link"/>
-    <origin xyz="${boom_x0} 0 ${boom_z - wheel_r}"/>
+    <origin xyz="${mast_x} 0 ${boom_z - wheel_r}"/>
     <axis xyz="1 0 0"/>
-    <limit lower="0.0" upper="${boom_stroke}" effort="60" velocity="0.3"/>
+    <limit lower="0.0" upper="${boom_stroke}" effort="30" velocity="0.3"/>
     <dynamics damping="5.0" friction="0.0"/>
   </joint>
 
@@ -280,18 +314,18 @@
       <origin xyz="${boom_len/2} 0 0"/>
       <geometry><box size="${boom_len} 0.045 0.032"/></geometry>
     </collision>
-    <!-- tip sleeve + upper half of the "web line" (visual only: thin, never touches anything) -->
+    <!-- tip sleeve + upper part of the "web line" (visual only).  Black: it can show at the top of the image -->
     <visual>
       <origin xyz="${boom_len - 0.01} 0 0"/>
       <geometry><box size="0.04 0.05 0.05"/></geometry>
-      <material name="spidey_red"/>
+      <material name="suit_black"/>
     </visual>
     <visual>
-      <origin xyz="${boom_len - 0.01} 0 ${-0.175}"/>
-      <geometry><cylinder radius="0.008" length="0.35"/></geometry>
+      <origin xyz="${boom_len - 0.01} 0 -0.06"/>
+      <geometry><cylinder radius="0.008" length="0.10"/></geometry>
       <material name="steel"/>
     </visual>
-    <xacro:inertial_box mass="0.15" x="${boom_len}" y="0.045" z="0.032">
+    <xacro:inertial_box mass="0.12" x="${boom_len}" y="0.045" z="0.032">
       <origin xyz="${boom_len/2} 0 0"/>
     </xacro:inertial_box>
   </link>
@@ -300,35 +334,57 @@
     <child link="boom_2_link"/>
     <origin xyz="0 0 0"/>
     <axis xyz="1 0 0"/>
-    <limit lower="0.0" upper="${boom_stroke}" effort="60" velocity="0.3"/>
+    <limit lower="0.0" upper="${boom_stroke}" effort="30" velocity="0.3"/>
     <dynamics damping="5.0" friction="0.0"/>
   </joint>
 
-  <!-- ===================== Drop gate ("web line") ===================== -->
-  <!-- Prismatic along -z: joint value = how far the gate has dropped from its raised position. -->
-  <link name="gate_link">
+  <!-- ===================== V-shaped "web net" drop gate ===================== -->
+  <!-- gate_link origin = middle of the centre plate.  Prismatic along -z: joint value = how far the net
+       has dropped from its raised position. -->
+  <xacro:property name="arm_len" value="${sqrt(net_sweep**2 + (net_tip_y - net_half)**2)}"/>
+  <xacro:property name="arm_yaw" value="${atan2(net_tip_y - net_half, -net_sweep)}"/>
+  <xacro:macro name="net_arm" params="sign">
     <visual>
-      <geometry><box size="${gate_t} ${gate_w} ${gate_h}"/></geometry>
+      <origin xyz="${-net_sweep/2} ${sign*(net_half + net_tip_y)/2} 0" rpy="0 0 ${sign*arm_yaw}"/>
+      <geometry><box size="${arm_len} ${gate_t} ${gate_h}"/></geometry>
       <material name="suit_black"/>
     </visual>
-    <visual>  <!-- white web cross on the plate -->
-      <geometry><box size="${gate_t + 0.004} ${gate_w} 0.008"/></geometry>
+    <visual>  <!-- white web strand along the arm -->
+      <origin xyz="${-net_sweep/2} ${sign*(net_half + net_tip_y)/2} 0" rpy="0 0 ${sign*arm_yaw}"/>
+      <geometry><box size="${arm_len} ${gate_t + 0.004} 0.008"/></geometry>
+      <material name="web_white"/>
+    </visual>
+    <collision>
+      <origin xyz="${-net_sweep/2} ${sign*(net_half + net_tip_y)/2} 0" rpy="0 0 ${sign*arm_yaw}"/>
+      <geometry><box size="${arm_len} ${gate_t} ${gate_h}"/></geometry>
+    </collision>
+  </xacro:macro>
+
+  <link name="gate_link">
+    <visual>
+      <geometry><box size="${gate_t} ${2*net_half} ${gate_h}"/></geometry>
+      <material name="suit_black"/>
+    </visual>
+    <visual>  <!-- white web cross on the centre plate -->
+      <geometry><box size="${gate_t + 0.004} ${2*net_half} 0.008"/></geometry>
       <material name="web_white"/>
     </visual>
     <visual>
       <geometry><box size="${gate_t + 0.004} 0.008 ${gate_h}"/></geometry>
       <material name="web_white"/>
     </visual>
-    <visual>  <!-- lower half of the web line: white rod sliding inside the boom-tip sleeve rod -->
-      <origin xyz="0 0 ${gate_h/2 + 0.175}"/>
-      <geometry><cylinder radius="0.005" length="0.35"/></geometry>
+    <visual>  <!-- lower part of the web line: white rod sliding up through the boom-tip sleeve -->
+      <origin xyz="0 0 ${gate_h/2 + 0.15}"/>
+      <geometry><cylinder radius="0.005" length="0.30"/></geometry>
       <material name="web_white"/>
     </visual>
     <collision>
-      <geometry><box size="${gate_t} ${gate_w} ${gate_h}"/></geometry>
+      <geometry><box size="${gate_t} ${2*net_half} ${gate_h}"/></geometry>
     </collision>
-    <xacro:inertial_box mass="0.2" x="${gate_t}" y="${gate_w}" z="${gate_h}">
-      <origin xyz="0 0 0"/>
+    <xacro:net_arm sign="1"/>
+    <xacro:net_arm sign="-1"/>
+    <xacro:inertial_box mass="0.15" x="0.1" y="0.45" z="${gate_h}">
+      <origin xyz="${-net_sweep/2} 0 0"/>
     </xacro:inertial_box>
   </link>
   <joint name="gate_joint" type="prismatic">
@@ -336,7 +392,10 @@
     <child link="gate_link"/>
     <origin xyz="${boom_len - 0.01} 0 ${gate_up_z - boom_z}"/>
     <axis xyz="0 0 -1"/>
-    <limit lower="0.0" upper="${gate_drop_max}" effort="60" velocity="0.3"/>
+    <!-- effort 20 N: firm enough that a caged sphere cannot push the net up and roll out under it on a turn,
+         still too weak to lever the ~6.5 kg robot up if it lands on an object.  The net then simply stops,
+         web_cage sees the stall and lifts it. -->
+    <limit lower="0.0" upper="${gate_drop_max}" effort="20" velocity="0.3"/>
     <dynamics damping="5.0" friction="0.0"/>
   </joint>
 

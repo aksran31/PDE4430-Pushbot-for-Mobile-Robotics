@@ -1,0 +1,17 @@
+# Webslinger parameters.  Loaded by launch/simulation.launch.py.
+#
+# auto_pilot needs to know where the loading bay is.  These are STATIC MAP facts from the assessment_bay
+# README (world frame, metres / radians) - the same kind of information a SLAM map gives (the static walls,
+# pillars and bay).  The positions of
+# the three OBJECTS are never given: the robot finds those with its camera (rule 1 of the brief).
+# The camera refines the bay position whenever it sees the yellow strip.
+auto_pilot:
+  ros__parameters:
+    start_pose_world: [0.0, -2.6, 1.5708]   # start pad centre, robot facing +y (north)
+    bay_opening_world: [0.0, 1.6]           # middle of the yellow strip across the opening
+    bay_heading_world: 1.5708               # direction pointing INTO the bay (the opening faces south)
+    # places to look from when an object is not in sight (world x, y pairs; clear of the pillars)
+    lookouts_world: [0.0, -1.0,  2.6, -1.0,  2.6, 1.0,  0.0, 0.3,  -2.4, 1.6,  -2.5, -0.8]
+    use_slam_pose: true                     # use SLAM's drift-corrected pose (falls back to odometry)
+    lidar_x: -0.08                          # LiDAR position on the robot (urdf lidar_x)
+    rate: 20.0

@@ -28,10 +28,21 @@ Visualization Manager:
       Color: 255; 230; 0
       Value: true
     - Class: rviz_default_plugins/Image
-      Name: Camera
+      Name: Camera (detections)
       Topic:
-        Value: /camera/image
+        Value: /webslinger/debug_image
         Reliability Policy: Best Effort
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Detected objects
+      Topic:
+        Value: /webslinger/markers
+      Value: true
+    - Class: rviz_default_plugins/Map
+      Name: SLAM map
+      Topic:
+        Value: /map
+      Alpha: 0.6
       Value: true
     - Class: rviz_default_plugins/TF
       Name: TF

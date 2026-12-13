@@ -19,8 +19,8 @@ controller_manager:
     diff_drive_controller:
       type: diff_drive_controller/DiffDriveController
 
-    # The cage: one position command per joint, sent as a Float64MultiArray in this order:
-    #   [boom_1_joint, boom_2_joint, gate_joint]   (metres)
+    # The web cage: one position command per joint, sent as a Float64MultiArray in this order:
+    #   [boom_1_joint, boom_2_joint, gate_joint]   (metres; both boom stages get the same value)
     cage_controller:
       type: position_controllers/JointGroupPositionController
 
@@ -45,17 +45,17 @@ diff_drive_controller:
     # Stop the wheels if no command arrives for this long (seconds) - a basic safety net
     cmd_vel_timeout: 0.5
 
-    # Gentle limits: the robot is tall (boom at 0.86 m) and carries objects in a cage.
+    # Gentle limits: the robot is tall (boom at 0.86 m) and carries objects in its cage.
     # Accuracy is marked, not speed.
     linear.x.has_velocity_limits: true
-    linear.x.max_velocity: 0.4
-    linear.x.min_velocity: -0.3
+    linear.x.max_velocity: 0.5
+    linear.x.min_velocity: -0.35
     linear.x.has_acceleration_limits: true
-    linear.x.max_acceleration: 0.6
-    linear.x.min_acceleration: -0.6
+    linear.x.max_acceleration: 0.8
+    linear.x.min_acceleration: -0.8
     angular.z.has_velocity_limits: true
-    angular.z.max_velocity: 1.2
-    angular.z.min_velocity: -1.2
+    angular.z.max_velocity: 1.5
+    angular.z.min_velocity: -1.5
     angular.z.has_acceleration_limits: true
     angular.z.max_acceleration: 2.0
     angular.z.min_acceleration: -2.0
