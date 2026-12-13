@@ -1,0 +1,7 @@
+# Force LF line endings so files edited on Windows run correctly in WSL/Linux
+* text=auto eol=lf
+*.py text eol=lf
+*.xacro text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+*.sh text eol=lf

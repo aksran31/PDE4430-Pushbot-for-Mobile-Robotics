@@ -4,7 +4,7 @@
   <version>0.0.1</version>
   <description>Autonomous mobile robot for PDE4430 assessment.</description>
 
-  <maintainer email="student@example.com">Student</maintainer>
+  <maintainer email="akamksharanil@gmail.com">Akamksha</maintainer>
   <license>MIT</license>
 
   <buildtool_depend>ament_python</buildtool_depend>
@@ -18,7 +18,9 @@
   <exec_depend>launch_ros</exec_depend>
   <exec_depend>robot_state_publisher</exec_depend>
   <exec_depend>xacro</exec_depend>
-  <exec_depend>gazebo_ros</exec_depend>
+  <exec_depend>joint_state_publisher</exec_depend>
+  <exec_depend>joint_state_publisher_gui</exec_depend>
+  <exec_depend>rviz2</exec_depend>
 
   <test_depend>ament_pytest</test_depend>
 
