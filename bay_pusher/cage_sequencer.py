@@ -1,17 +1,20 @@
 """cage_sequencer.py - moves the web cage one safe step at a time (pure Python, no ROS).
 
 Why a sequencer?  ``cage_controller`` (ros2_control) moves all three joints at once.  Sent straight from
-stowed to "caged", the gate would drop WHILE the boom slides out, landing on top of the object.  So
+stowed to "caged", the net would drop WHILE the boom slides out, landing on top of the object.  So
 every action is a list of steps, and each step only starts when the previous one has been reached:
 
-    cage_small / cage_large : gate UP  ->  boom OUT (gate up)  ->  gate DOWN in front of the object
-    release                 : gate UP  (boom stays out, so the robot can simply reverse away)
-    stow                    : gate UP  ->  boom IN          (back inside the 0.5 m footprint)
+    cage_small / cage_large : net UP  ->  boom OUT past the object  ->  net DOWN (clear floor)
+                              ->  boom pulled IN: the net closes snugly round the object
+    release                 : net UP  (boom stays out, so the robot can simply reverse away)
+    stow                    : net UP  ->  boom IN          (back inside the 0.5 m footprint)
 
 Safety checks while a step runs:
   * STALL: no joint moves for ``stall_time`` s before the target is reached.
-      - gate going DOWN stalls  -> something is under the gate (object not seated in the V):
-        the gate goes straight back UP and the state becomes BLOCKED.
+      - net going DOWN stalls   -> something is under the net: it goes straight back UP -> BLOCKED.
+      - boom PULLING IN stalls  -> the net is pressing the object into the V: that is the goal -> CAGED.
+      - boom going OUT stalls   -> something (a wall) is in the way: if it is already past the cage pose,
+                                   drop the net there; otherwise hold -> STUCK.
       - anything else stalls    -> hold where it is and report STUCK.
   * TIMEOUT: a step takes longer than ``timeout`` s -> hold and report STUCK.
 
@@ -38,33 +41,37 @@ class CageSequencer:
 
         self.state = UNKNOWN
         self.message = 'waiting for joint states'
-        self.target = None                  # last (b1, b2, gate) target handed out
+        self.target = None                  # last (boom_1, boom_2, gate) target handed out
         self._steps = []                    # remaining [(target, label), ...]
         self._final = None                  # state name when all steps are done
         self._step_start = None
         self._last_motion = None
         self._ref = None                    # joint positions when motion was last seen
+        self._cage_reach = 0.0
 
     # ------------------------------------------------------------------ requests
     def request(self, action, pos, now):
-        """Start ``action`` from joint positions ``pos`` (tuple b1, b2, gate). Returns (ok, message)."""
+        """Start ``action`` from joint positions ``pos`` (boom_1, boom_2, gate). Returns (ok, message)."""
         if action not in ACTIONS:
             return False, f'unknown action "{action}" (use one of {", ".join(ACTIONS)})'
         if pos is None:
             return False, 'no joint states yet - is the simulation running?'
-        b1, b2, gate = pos
-        up_here = (b1, b2, 0.0)             # gate up, boom where it is now
+        b1, b2, _gate = pos
+        up_here = (b1, b2, 0.0)             # net up, boom where it is now
 
         if action in ('cage_small', 'cage_large'):
             kind = action.split('_')[1]
-            steps = [(up_here, 'raising gate'),
-                     (geo.open_joints(kind), 'extending boom'),
-                     (geo.cage_joints(kind), 'dropping gate')]
+            b1c, b2c, drop = geo.cage_joints(kind)
+            self._cage_reach = b1c + b2c
+            steps = [(up_here, 'raising net'),
+                     (geo.pull_out_joints(kind), 'extending boom'),
+                     (lambda p, d=drop: (p[0], p[1], d), 'dropping net'),    # drop wherever the boom got to
+                     ((b1c, b2c, drop), 'pulling in')]
             final = CAGED_SMALL if kind == 'small' else CAGED_LARGE
         elif action == 'release':
-            steps, final = [(up_here, 'raising gate')], OPEN
+            steps, final = [(up_here, 'raising net')], OPEN
         else:   # stow
-            steps, final = [(up_here, 'raising gate'), (geo.STOWED, 'retracting boom')], STOWED
+            steps, final = [(up_here, 'raising net'), (geo.STOWED, 'retracting boom')], STOWED
 
         self._steps, self._final = steps, final
         self._start_next_step(pos, now)
@@ -72,7 +79,7 @@ class CageSequencer:
 
     # ------------------------------------------------------------------ periodic update
     def update(self, pos, now):
-        """Feed the latest joint positions. Returns the target to command (b1, b2, gate) or None."""
+        """Feed the latest joint positions. Returns the target to command (boom_1, boom_2, gate) or None."""
         if pos is None:
             return None
         if self.state == UNKNOWN:           # first joint states: just report where we are
@@ -103,12 +110,24 @@ class CageSequencer:
             self._steps[0] = (tuple(pos), label)
             return self.update(pos, now)
 
-        if stalled and label == 'dropping gate':
+        if stalled and label == 'pulling in':
+            # the net is pressing the object into the V - exactly what we want
+            self.target = tuple(pos)
+            self._steps = []
+            self.state, self.message = self._final, 'done (net snug against the object)'
+            return self.target
+
+        if stalled and label == 'extending boom' and pos[0] + pos[1] >= self._cage_reach + 0.03:
+            # a wall stops the boom, but it is already past the cage pose: drop the net here
+            self._steps[0] = (tuple(pos), label)
+            return self.update(pos, now)
+
+        if stalled and label == 'dropping net':
             # Something is under the gate: never press down on an object - lift straight back up.
             self.target = (pos[0], pos[1], 0.0)
             self._steps = []
             self.state = BLOCKED
-            self.message = 'gate blocked: push the object fully into the V, then try again'
+            self.message = 'net blocked: push the object fully into the V, then try again'
         elif stalled or timed_out:
             self.target = tuple(pos)        # hold still where we are
             self._steps = []
@@ -118,7 +137,11 @@ class CageSequencer:
 
     # ------------------------------------------------------------------ helpers
     def _start_next_step(self, pos, now):
-        self.target, label = self._steps[0]
+        target, label = self._steps[0]
+        if callable(target):                # a target that depends on where the joints are now
+            target = target(pos)
+            self._steps[0] = (target, label)
+        self.target = target
         self.state, self.message = MOVING, label
         self._step_start = self._last_motion = now
         self._ref = tuple(pos)
