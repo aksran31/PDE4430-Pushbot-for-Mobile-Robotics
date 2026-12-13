@@ -10,4 +10,4 @@ venv/
 .DS_Store
 .vscode/
 *.bag
-*.db3
+*.db3*Zone.Identifier
