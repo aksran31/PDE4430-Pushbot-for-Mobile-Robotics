@@ -3,7 +3,7 @@
     ros2 run bay_pusher web_cage          (simulation.launch.py starts it for you)
 
 Topics
-  subscribes  /joint_states            sensor_msgs/JointState     where boom_1, boom_2, gate are now
+  subscribes  /joint_states            sensor_msgs/JointState     where boom_1, boom_2 and the net are now
               /web_cage/command        std_msgs/String            cage_small | cage_large | release | stow
   publishes   /cage_controller/commands std_msgs/Float64MultiArray [boom_1, boom_2, gate] targets (m)
               /web_cage/state          std_msgs/String            e.g. "CAGED_LARGE | done"
@@ -39,7 +39,7 @@ class WebCageNode(Node):
         self.seq = CageSequencer(tolerance=self.get_parameter('tolerance').value,
                                  stall_time=self.get_parameter('stall_time').value,
                                  timeout=self.get_parameter('timeout').value)
-        self.pos = None                 # latest (b1, b2, gate) from /joint_states
+        self.pos = None                 # latest (boom_1, boom_2, gate) from /joint_states
         self.sent = None                # last target published (publish only when it changes)
         self.last_state = None
 
@@ -50,8 +50,7 @@ class WebCageNode(Node):
         self.create_subscription(JointState, '/joint_states', self.on_joint_states, 10)
         self.create_subscription(String, '/web_cage/command', self.on_command, 10)
         self.create_timer(1.0 / self.get_parameter('rate').value, self.tick)
-        self.get_logger().info('web cage ready: send cage_small | cage_large | release | stow '
-                               'on /web_cage/command')
+        self.get_logger().info('web cage ready: send cage_small | cage_large | release | stow on /web_cage/command')
 
     def now(self):
         """Seconds of (simulation) time."""

@@ -1,4 +1,4 @@
-"""Unit tests for the web cage logic (no ROS or Gazebo needed).
+"""Unit tests for the web cage and console logic (no ROS or Gazebo needed).
 
     cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
     python3 -m pytest test/ -v
@@ -6,43 +6,51 @@
 import pytest
 
 from bay_pusher import cage_geometry as geo
-from bay_pusher.cage_sequencer import (BLOCKED, CAGED_LARGE, CAGED_SMALL, MOVING, OPEN, STOWED,
-                                       STUCK, CageSequencer)
+from bay_pusher.cage_sequencer import (BLOCKED, CAGED_LARGE, CAGED_SMALL, MOVING, OPEN, STOWED, STUCK,
+                                       CageSequencer)
 from bay_pusher.console_keys import DriveKeys
 
 
 # ------------------------------------------------------------------ geometry
-def test_objects_seat_on_the_centre_line_in_order():
+def test_objects_seat_on_the_centre_line():
     assert geo.seat_x(0.10) == pytest.approx(0.247, abs=0.002)
     assert geo.seat_x(0.30) == pytest.approx(0.465, abs=0.002)
 
 
-def test_cage_poses_match_the_urdf_check():
-    # same numbers that tools/check_footprint.py measures on the real URDF
+def test_cage_poses_match_the_urdf_check_and_joint_limits():
+    # same numbers tools/check_footprint.py measures on the URDF
     b1, b2, g = geo.cage_joints('large')
-    assert b1 == b2 and b1 + b2 == pytest.approx(0.587, abs=0.002) and g == pytest.approx(0.40)
+    assert b1 == b2 and b1 + b2 == pytest.approx(0.593, abs=0.003) and g == pytest.approx(0.42)
     b1, b2, g = geo.cage_joints('small')
-    assert b1 + b2 == pytest.approx(0.169, abs=0.002) and g == pytest.approx(0.59)
-
-
-def test_cage_poses_are_within_joint_limits():
+    assert b1 + b2 == pytest.approx(0.175, abs=0.003) and g == pytest.approx(0.56)
     for kind in geo.OBJECTS:
         b1, b2, g = geo.cage_joints(kind)
-        assert 0 <= b1 <= geo.BOOM_STROKE and 0 <= b2 <= geo.BOOM_STROKE
-        assert 0 <= g <= geo.GATE_DROP_MAX
+        assert 0 <= b1 <= geo.BOOM_STROKE and 0 <= g <= geo.GATE_DROP_MAX
 
 
-def test_cylinder_is_held_below_its_centre_of_mass():
-    assert geo.OBJECTS['small'].hold_z < 0.20
+def test_net_is_close_round_each_object_but_never_touches_it():
+    for kind in geo.OBJECTS:
+        assert 0.005 < geo.net_gap_to_object(kind) < 0.03
+
+
+def test_small_net_spans_the_small_sphere_equator_and_the_cylinder_centre_of_mass():
+    lo = geo.OBJECTS['small'].hold_z - geo.GATE_H / 2
+    hi = geo.OBJECTS['small'].hold_z + geo.GATE_H / 2
+    assert lo < 0.10 < hi and lo < 0.20 < hi and lo > 0.03     # and it does not scrape the floor
+
+
+def test_raised_net_clears_the_large_sphere():
+    assert geo.GATE_UP_Z - geo.GATE_H / 2 > 0.60 + 0.03
 
 
 # ------------------------------------------------------------------ sequencer, with a fake cage
 class FakeCage:
-    """Joints move towards the target at ``speed`` m/s, except the gate stops at ``gate_floor``."""
+    """Joints move towards the target at ``speed`` m/s, except the net stops at ``gate_floor``."""
 
-    def __init__(self, speed=0.3, gate_floor=None, boom_stuck=False):
+    def __init__(self, speed=0.3, gate_floor=None, boom_stuck=False, boom_min=None, boom_max=None):
         self.pos = [0.0, 0.0, 0.0]
         self.speed, self.gate_floor, self.boom_stuck = speed, gate_floor, boom_stuck
+        self.boom_min, self.boom_max = boom_min, boom_max     # an object / a wall stops the boom here
 
     def step(self, target, dt):
         if target is None:
@@ -50,10 +58,14 @@ class FakeCage:
         for i, t in enumerate(target):
             if i < 2 and self.boom_stuck:
                 continue
-            d = max(-self.speed * dt, min(self.speed * dt, t - self.pos[i]))
-            self.pos[i] += d
+            self.pos[i] += max(-self.speed * dt, min(self.speed * dt, t - self.pos[i]))
         if self.gate_floor is not None:
             self.pos[2] = min(self.pos[2], self.gate_floor)
+        for i in (0, 1):
+            if self.boom_max is not None:
+                self.pos[i] = min(self.pos[i], self.boom_max)
+            if self.boom_min is not None and self.pos[2] > 0.3:    # net down: the object stops the pull-in
+                self.pos[i] = max(self.pos[i], self.boom_min)
 
 
 def run(seq, cage, action, seconds=12.0, dt=0.05):
@@ -72,21 +84,44 @@ def run(seq, cage, action, seconds=12.0, dt=0.05):
     return targets
 
 
-def test_cage_large_raises_then_extends_then_drops():
+@pytest.mark.parametrize('action, kind, final', [('cage_large', 'large', CAGED_LARGE),
+                                                 ('cage_small', 'small', CAGED_SMALL)])
+def test_cage_extends_past_drops_then_pulls_in(action, kind, final):
     seq, cage = CageSequencer(), FakeCage()
-    targets = run(seq, cage, 'cage_large')
-    assert seq.state == CAGED_LARGE
-    gate_values = [t[2] for t in targets]
-    # the gate only goes down in the LAST target, after the boom is already out
-    assert gate_values[:-1] == [0.0] * (len(targets) - 1)
-    assert targets[-2][:2] == targets[-1][:2]
-    assert cage.pos[2] == pytest.approx(geo.cage_joints('large')[2], abs=0.01)
+    targets = run(seq, cage, action)
+    assert seq.state == final
+    out, drop, pull = targets[-3:]                              # (net already up at the start)
+    assert out[2] == 0.0                                        # net stays up while the boom goes out
+    assert out[0] > geo.cage_joints(kind)[0]                    # ...out PAST the cage pose
+    assert drop[:2] == pytest.approx(out[:2], abs=0.011) and drop[2] > 0.3   # dropped out there
+    assert pull == geo.cage_joints(kind)                        # then pulled in to the cage pose
+    assert tuple(cage.pos) == pytest.approx(geo.cage_joints(kind), abs=0.01)
 
 
-def test_release_only_lifts_the_gate():
-    seq, cage = CageSequencer(), FakeCage()
+def test_pull_in_stopped_by_the_object_counts_as_caged():
+    kind = 'large'
+    b_snug = geo.cage_joints(kind)[0] + 0.03                    # the object stops the net 6 cm early
+    seq, cage = CageSequencer(), FakeCage(boom_min=b_snug)
+    run(seq, cage, 'cage_large')
+    assert seq.state == CAGED_LARGE and 'snug' in seq.message
+
+
+def test_wall_stops_the_boom_but_past_the_cage_pose_still_cages():
+    b_wall = geo.cage_joints('small')[0] + 0.03                 # a wall 6 cm beyond the cage pose
+    seq, cage = CageSequencer(), FakeCage(boom_max=b_wall)
     run(seq, cage, 'cage_small')
     assert seq.state == CAGED_SMALL
+
+
+def test_wall_before_the_cage_pose_is_reported():
+    seq, cage = CageSequencer(), FakeCage(boom_max=geo.cage_joints('large')[0] - 0.05)
+    run(seq, cage, 'cage_large')
+    assert seq.state == STUCK
+
+
+def test_release_only_lifts_the_net():
+    seq, cage = CageSequencer(), FakeCage()
+    run(seq, cage, 'cage_large')
     boom_before = cage.pos[:2]
     run(seq, cage, 'release')
     assert seq.state == OPEN
@@ -100,32 +135,38 @@ def test_stow_returns_to_the_spawn_pose():
     assert seq.state == STOWED and max(abs(v) for v in cage.pos) < 0.011
 
 
-def test_gate_landing_on_an_object_lifts_back_up():
-    # object not seated: the gate stops halfway down (it is sitting on the sphere)
+def test_net_landing_on_an_object_lifts_back_up():
     seq, cage = CageSequencer(), FakeCage(gate_floor=0.2)
     targets = run(seq, cage, 'cage_large')
     assert seq.state == BLOCKED
-    assert targets[-1][2] == 0.0                       # last command: gate fully up
+    assert targets[-1][2] == 0.0
     assert cage.pos[2] == pytest.approx(0.0, abs=0.01)
 
 
-def test_gate_stopping_just_short_counts_as_caged():
-    # gate ends 2 cm above its target (e.g. resting on a bump): still a cage, not a failure
+def test_net_stopping_just_short_counts_as_caged():
     seq, cage = CageSequencer(), FakeCage(gate_floor=geo.cage_joints('large')[2] - 0.02)
     run(seq, cage, 'cage_large')
     assert seq.state == CAGED_LARGE
+
+
+def test_net_is_dropped_clear_of_the_object():
+    for kind in ('small', 'large'):
+        obj = geo.OBJECTS[kind]
+        front = geo.seat_x(obj.radius) + obj.radius
+        net_out = geo.GATE_STOWED_X + 2 * geo.pull_out_joints(kind)[0]
+        assert net_out - geo.NET_SWEEP - front > 0.05 or net_out - front > 0.12
 
 
 def test_boom_that_cannot_move_is_reported_and_held():
     seq, cage = CageSequencer(), FakeCage(boom_stuck=True)
     targets = run(seq, cage, 'cage_large')
     assert seq.state == STUCK
-    assert targets[-1] == pytest.approx(tuple(cage.pos))   # holds where it is
+    assert targets[-1] == pytest.approx(tuple(cage.pos))
 
 
-def test_requests_are_refused_without_joint_states_or_with_bad_names():
+def test_bad_requests_are_refused():
     seq = CageSequencer()
-    assert seq.request('cage_large', None, 0.0)[0] is False
+    assert seq.request('cage_small', None, 0.0)[0] is False
     assert seq.request('fly', (0, 0, 0), 0.0)[0] is False
     assert seq.state != MOVING
 
@@ -143,26 +184,62 @@ def test_holding_w_drives_forward_and_releasing_stops():
 
 def test_wasd_directions_and_arrows():
     k = DriveKeys()
-    k.press('s', 0); assert k.twist(0)[0] < 0
-    k.press('a', 0); assert k.twist(0) [1] > 0 and k.twist(0)[0] == 0
-    k.press('D', 0); assert k.twist(0)[1] < 0      # caps lock does not matter
-    k.press('up', 0); assert k.twist(0)[0] > 0
-    k.press('q', 0); lin, ang = k.twist(0); assert lin > 0 and ang > 0
+    k.press('s', 0)
+    assert k.twist(0)[0] < 0
+    k.press('a', 0)
+    assert k.twist(0)[1] > 0 and k.twist(0)[0] == 0
+    k.press('D', 0)                                # caps lock does not matter
+    assert k.twist(0)[1] < 0
+    k.press('up', 0)
+    assert k.twist(0)[0] > 0
+    k.press('q', 0)
+    lin, ang = k.twist(0)
+    assert lin > 0 and ang > 0
 
 
 def test_space_stops_and_gears_change_speed():
     k = DriveKeys(gear=1)
-    k.press('w', 0); normal = k.twist(0)[0]
-    k.press('+', 0); k.press('w', 0); assert k.twist(0)[0] > normal
-    k.press('-', 0); k.press('-', 0); k.press('w', 0); assert k.twist(0)[0] < normal
-    k.press(' ', 0); assert k.twist(0) == (0.0, 0.0)
+    k.press('w', 0)
+    normal = k.twist(0)[0]
+    k.press('+', 0)
+    k.press('w', 0)
+    assert k.twist(0)[0] > normal
+    k.press('-', 0)
+    k.press('-', 0)
+    k.press('w', 0)
+    assert k.twist(0)[0] < normal
+    k.press(' ', 0)
+    assert k.twist(0) == (0.0, 0.0)
 
 
-def test_cage_keys_stop_the_robot_and_return_commands():
+def test_cage_keys_stop_the_robot():
     k = DriveKeys()
     k.press('w', 0)
-    assert k.press('2', 0) == 'cage_large' and k.twist(0) == (0.0, 0.0)
-    assert k.press('1', 0) == 'cage_small'
-    assert k.press('R', 0) == 'release'
-    assert k.press('t', 0) == 'stow'
+    assert k.press('B', 0) == 'cage_large' and k.twist(0.1) == (0.0, 0.0)   # hold still: the net pulls in
+    assert k.press('C', 0) == 'cage_small' and k.twist(2.0) == (0.0, 0.0)
+
+
+def test_release_and_tuck_keys_stop_the_robot():
+    k = DriveKeys()
+    k.press('w', 0)
+    assert k.press('r', 0) == 'release' and k.twist(0) == (0.0, 0.0)
+    assert k.press('T', 0) == 'stow' and k.twist(0) == (0.0, 0.0)
     assert k.press('x', 0) is None
+
+
+def test_autopilot_keys_and_taking_control_back():
+    k = DriveKeys()
+    k.press('w', 0)
+    assert k.press('2', 0) == 'auto:deliver_large' and k.twist(0) == (0.0, 0.0)
+    assert k.press('1', 0) == 'auto:deliver_small'
+    assert k.press('3', 0) == 'auto:deliver_cylinder'
+    assert k.press('4', 0) == 'auto:deliver_all'
+    assert DriveKeys.takes_control('W') and DriveKeys.takes_control(' ') and DriveKeys.takes_control('up')
+    assert not DriveKeys.takes_control('c') and not DriveKeys.takes_control('4')
+
+
+def test_go_keys_and_turn_limit_while_carrying():
+    k = DriveKeys()
+    assert k.press('5', 0) == 'auto:go_bay' and k.press('0', 0) == 'auto:go_home'
+    k.press('d', 0)
+    assert abs(k.twist(0, turn_limit=0.45)[1]) <= 0.45 < abs(k.twist(0)[1])

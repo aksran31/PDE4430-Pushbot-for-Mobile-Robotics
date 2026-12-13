@@ -5,8 +5,9 @@
 The key list (HELP below) stays at the top of the screen and the two status lines underneath are
 redrawn in place, so holding a key never floods the terminal.
 
-Publishes /cmd_vel (geometry_msgs/TwistStamped, 20 Hz) and /web_cage/command (std_msgs/String).
-Shows /web_cage/state.  The key logic itself is in console_keys.py (unit-tested).
+Publishes /cmd_vel (geometry_msgs/TwistStamped, 20 Hz - paused while the autopilot drives),
+/web_cage/command and /autopilot/command (std_msgs/String).  Shows /web_cage/state and /autopilot/state.
+The key logic itself is in console_keys.py (unit-tested).
 """
 import select
 import shutil
@@ -21,7 +22,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
-from bay_pusher.console_keys import DriveKeys
+from bay_pusher.console_keys import CARRY_TURN_LIMIT, DriveKeys
 
 ARROWS = {'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left'}   # terminal sends ESC [ A..D
 HELP = """\
@@ -32,9 +33,13 @@ HELP = """\
    Q / E      curve forward-left / right
    space      stop now   + / -      gear
  WEB CAGE
-   1  cage small sphere / cylinder
-   2  cage large sphere
-   R  release (gate up)    T  tuck (boom in)
+   C  cage small sphere / cylinder (net goes
+   B  cage BIG sphere          out, drops, pulls in)
+   R  release (net up)     T  tuck (boom in)
+ AUTOPILOT (find, cage, deliver to the bay)
+   1 small sphere  2 big sphere  3 cylinder
+   4 all three     5 go to bay   0 go home
+   drive key / space = stop the autopilot
  Ctrl+C  quit (stops the robot)"""
 STATUS_ROW = HELP.count('\n') + 3          # screen row of the first status line (help + 1 blank line)
 
@@ -46,10 +51,15 @@ class SpideyConsole(Node):
         self.keys = DriveKeys(hold_timeout=self.get_parameter('hold_timeout').value)
         self.lin = self.ang = 0.0
         self.cage_state = 'waiting for /web_cage/state ...'
+        self.auto_state = 'waiting for /autopilot/state ...'
+        self.cargo = ''
         self.cmd_pub = self.create_publisher(TwistStamped, '/cmd_vel', 10)
         self.cage_pub = self.create_publisher(String, '/web_cage/command', 10)
+        self.auto_pub = self.create_publisher(String, '/autopilot/command', 10)
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, '/web_cage/state', self.on_state, latched)
+        self.create_subscription(String, '/autopilot/state', self.on_auto_state, latched)
+        self.create_subscription(String, '/webslinger/cargo', self.on_cargo, latched)
         # Always publishing also feeds diff_drive_controller's 0.5 s safety timeout
         self.create_timer(0.05, self.publish_twist)
 
@@ -60,10 +70,30 @@ class SpideyConsole(Node):
 
     def on_state(self, msg):
         self.cage_state = msg.data
+        if not msg.data.startswith('MOVING'):     # cage finished (or failed): stop the assist creep
+            self.keys.end_creep()
         self.show()
 
+    def on_cargo(self, msg):
+        self.cargo = msg.data
+        self.show()
+
+    def on_auto_state(self, msg):
+        self.auto_state = msg.data
+        if msg.data.startswith('TILT'):            # tilt guard tripped: stop driving too
+            self.keys.stop()
+        self.show()
+
+    @property
+    def autopilot_driving(self):
+        return self.auto_state.startswith('RUNNING')
+
     def publish_twist(self):
-        lin, ang = self.keys.twist(self.wall_time())
+        if self.autopilot_driving:                 # the autopilot owns /cmd_vel: stay quiet
+            return
+        # the big sphere can be flung out on fast turns: cap the turn rate while it is caged
+        limit = CARRY_TURN_LIMIT if self.cage_state.startswith('CAGED_LARGE') else None
+        lin, ang = self.keys.twist(self.wall_time(), limit)
         msg = TwistStamped()
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.header.frame_id = 'base_footprint'
@@ -74,20 +104,31 @@ class SpideyConsole(Node):
             self.show()
 
     def on_key(self, key):
-        cage_cmd = self.keys.press(key, self.wall_time())
-        if cage_cmd:
-            self.cage_pub.publish(String(data=cage_cmd))
+        if self.autopilot_driving and self.keys.takes_control(key):
+            self.auto_pub.publish(String(data='cancel'))
+            self.auto_state = 'CANCELLED | driver took over'
+        cmd = self.keys.press(key, self.wall_time())
+        if cmd and cmd.startswith('auto:'):
+            self.auto_pub.publish(String(data=cmd[5:]))
+        elif cmd:
+            self.cage_pub.publish(String(data=cmd))
         self.show()
 
     def show(self):
         """Redraw the two status lines IN PLACE under the help text (nothing scrolls away)."""
         width = max(20, shutil.get_terminal_size((80, 24)).columns - 1)
-        drive = f'  [{self.keys.gear_name}]  speed {self.lin:+.2f} m/s   turn {self.ang:+.2f} rad/s'
-        cage = f'  cage: {self.cage_state}'
+        gear = 'CREEP' if self.keys.creeping else self.keys.gear_name
+        drive = f'  [{gear}]  speed {self.lin:+.2f} m/s   turn {self.ang:+.2f} rad/s'
+        cargo = f'  [cargo {self.cargo}]' if self.cargo and not self.cargo.startswith('EMPTY') else ''
+        if self.cargo.startswith('LOST'):
+            cargo = '  [!! CAGE EMPTY - object lost !!]'
+        cage = f'  cage: {self.cage_state}{cargo}'
+        auto = f'  auto: {self.auto_state}'
         # ESC 7 / ESC 8 = save / restore cursor; ESC[K = clear to end of line.  Lines are cut to the
         # terminal width so they can never wrap onto a new line.
         sys.stdout.write('\0337' + f'\033[{STATUS_ROW};1H\033[K' + drive[:width] +
-                         f'\033[{STATUS_ROW + 1};1H\033[K' + cage[:width] + '\0338')
+                         f'\033[{STATUS_ROW + 1};1H\033[K' + cage[:width] +
+                         f'\033[{STATUS_ROW + 2};1H\033[K' + auto[:width] + '\0338')
         sys.stdout.flush()
 
 
@@ -123,7 +164,7 @@ def main(args=None):
         node.keys.stop()
         node.publish_twist()                       # leave the robot stopped
         termios.tcsetattr(sys.stdin, termios.TCSADRAIN, saved)
-        sys.stdout.write(f'\033[{STATUS_ROW + 3};1H')    # move below the status lines
+        sys.stdout.write(f'\033[{STATUS_ROW + 4};1H')    # move below the status lines
         print('stopped.')
         node.destroy_node()
         if rclpy.ok():

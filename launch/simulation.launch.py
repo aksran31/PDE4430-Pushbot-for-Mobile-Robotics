@@ -4,6 +4,8 @@
     ros2 launch bay_pusher simulation.launch.py rviz:=false
     ros2 launch bay_pusher simulation.launch.py render_engine:=ogre2     # native Ubuntu / good GPU
     ros2 launch bay_pusher simulation.launch.py layout:=random            # objects somewhere new
+    ros2 launch bay_pusher simulation.launch.py spawn_objects:=false      # empty arena (for a clean SLAM map)
+    ros2 launch bay_pusher simulation.launch.py slam:=false               # no SLAM: autopilot uses odometry
 
 Then, in a second terminal (keyboard: drive + web cage):
     ros2 run bay_pusher spidey_console
@@ -19,7 +21,11 @@ What starts, in order:
        cage_controller          (/cage_controller/commands in)
   5. ros_gz_bridge          - clock, LiDAR and camera from Gazebo to ROS (config/bridge.yaml)
   6. web_cage               - runs the cage safely: /web_cage/command in, /cage_controller/commands out
-  7. RViz                   - robot, scan, camera image
+  7. object_detector        - camera -> where the objects and the yellow strip are (/webslinger/...)
+  8. auto_pilot             - autonomous fetch + deliver, home, bay (/autopilot/command; console keys)
+  9. scan_filter + slam_toolbox - SLAM map + drift-corrected robot pose (map -> odom), from the scan
+                              without the robot's own cage
+ 10. RViz                   - robot, scan, camera with detections, object markers, SLAM map
 """
 import os
 
@@ -49,7 +55,8 @@ def generate_launch_description():
     world = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(world_pkg, 'launch', 'assessment_bay.launch.py')),
         launch_arguments={'render_engine': LaunchConfiguration('render_engine'),
-                          'layout': LaunchConfiguration('layout')}.items())
+                          'layout': LaunchConfiguration('layout'),
+                          'spawn_objects': LaunchConfiguration('spawn_objects')}.items())
 
     robot_state_publisher = Node(
         package='robot_state_publisher', executable='robot_state_publisher',
@@ -86,6 +93,27 @@ def generate_launch_description():
         package='bay_pusher', executable='web_cage',
         parameters=[{'use_sim_time': True}], output='screen')
 
+    perception = Node(
+        package='bay_pusher', executable='object_detector',
+        parameters=[{'use_sim_time': True}], output='screen')
+
+    auto_pilot = Node(
+        package='bay_pusher', executable='auto_pilot',
+        parameters=[os.path.join(pkg, 'config', 'params.yaml'), {'use_sim_time': True}], output='screen')
+
+    scan_filter = Node(
+        package='bay_pusher', executable='scan_filter',
+        parameters=[{'use_sim_time': True}], output='screen')
+
+    # slam_toolbox (online async, as in course Session 2), with our parameter file.  In Jazzy it is a lifecycle
+    # node; its own launch file configures and activates it.
+    slam = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(get_package_share_directory('slam_toolbox'), 'launch',
+                                                   'online_async_launch.py')),
+        launch_arguments={'slam_params_file': os.path.join(pkg, 'config', 'slam_params.yaml'),
+                          'use_sim_time': 'true'}.items(),
+        condition=IfCondition(LaunchConfiguration('slam')))
+
     rviz = Node(
         package='rviz2', executable='rviz2', arguments=['-d', rviz_config],
         parameters=[{'use_sim_time': True}],
@@ -96,11 +124,19 @@ def generate_launch_description():
                               description='ogre (safe in WSL / virtual machines) or ogre2'),
         DeclareLaunchArgument('layout', default_value='fixed', description='object layout: fixed or random'),
         DeclareLaunchArgument('rviz', default_value='true', description='start RViz'),
+        DeclareLaunchArgument('slam', default_value='true',
+                              description='run slam_toolbox: drift-corrected pose for the autopilot'),
+        DeclareLaunchArgument('spawn_objects', default_value='true',
+                              description='false = empty arena, for building a SLAM map'),
         world,
         robot_state_publisher,
         spawn,
         start_controllers,
         bridge,
         web_cage,
+        perception,
+        auto_pilot,
+        scan_filter,
+        slam,
         rviz,
     ])

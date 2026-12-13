@@ -12,8 +12,9 @@ What it does
    moving joints, the joint value (prismatic = slide along <axis>, revolute = rotate about it).
 3. Takes the 3-D corners of every shape and projects them onto the floor -> the robot's footprint.
 4. Checks the STOWED pose (all joints 0) fits the 0.5 m x 0.5 m start pad, centred on base_footprint
-   (that is the point the launch file spawns at the pad centre), and checks the cage poses:
-   gate raised clears each object, gate lowered sits just in front of it without touching it.
+   (that is the point the launch file spawns at the pad centre), and checks:
+     - the CAGE pose for each object: net raised clears the object, net lowered sits just round it
+       (all three net plates) without touching it.
 """
 import argparse
 import math
@@ -152,15 +153,70 @@ def extents(shapes):
     return pts[:, 0].min(), pts[:, 0].max(), pts[:, 1].min(), pts[:, 1].max(), pts[:, 2].max()
 
 
-def cage_pose(obj, links, joints, boom_margin=0.012):
-    """Joint values that put the gate just in front of ``obj`` at its equator (cylinder: at 0.10 m)."""
+def net_centre(links, joints, q):
+    """(x, z) of the net's centre plate (the gate_link origin) for joint values ``q``."""
+    T = link_poses(joints, q)['gate_link']
+    return T[0, 3], T[2, 3]
+
+
+def cage_pose(obj, links, joints, clearance=0.012, plate_t=0.012):
+    """Joint values that put the net's centre plate just in front of ``obj`` at its hold height."""
     kind, r, h = OBJECTS[obj]
-    front = seat_x(r) + r
-    gate_x = front + boom_margin + 0.01                     # gate centre (plate is 0.02 thick)
-    g = gate_box(robot_shapes(links, joints, {}, ('collision',)))
-    reach = gate_x - (g[0] + g[1]) / 2                       # minus the stowed gate centre
-    centre_z = 0.10 if r < 0.2 else 0.29                     # small sphere / cylinder low, large at equator
-    return {'boom_1_joint': reach / 2, 'boom_2_joint': reach / 2, 'gate_joint': 0.69 - centre_z}
+    hold_z = 0.30 if obj == 'large_sphere' else 0.16          # big sphere's equator / across both small ones
+    x0, z0 = net_centre(links, joints, {})
+    reach = seat_x(r) + r + clearance + plate_t / 2 - x0
+    return {'boom_1_joint': reach / 2, 'boom_2_joint': reach / 2, 'gate_joint': z0 - hold_z}
+
+
+def net_gap(obj, links, joints, q):
+    """Smallest distance between the object (seated in the V) and any net plate (< 0 = overlap)."""
+    kind, r, h = OBJECTS[obj]
+    c = np.array([seat_x(r), 0.0, r if kind == 'sphere' else h / 2])
+    poses = link_poses(joints, q)
+    best = 9.0
+    for kind_, T_local, geom in links['gate_link']:
+        if kind_ != 'collision':
+            continue
+        T = poses['gate_link'] @ T_local
+        W = (T[:3, :3] @ dense_points(geom, 11).T).T + T[:3, 3]
+        if kind == 'sphere':
+            d = np.linalg.norm(W - c, axis=1) - r
+        else:                                                   # upright cylinder: radial gap if within height
+            radial = np.linalg.norm(W[:, :2] - c[:2], axis=1) - r
+            above = np.maximum(W[:, 2] - h, 0) + np.maximum(-W[:, 2], 0)
+            d = np.where(above > 0, np.hypot(np.maximum(radial, 0), above), radial)
+        best = min(best, float(d.min()))
+    return best
+
+
+def dense_points(geom, n=7):
+    """More surface points than shape_points (for distance checks)."""
+    if geom.tag != 'box':
+        return shape_points(geom)
+    sx, sy, sz = (float(v) / 2 for v in geom.get('size').split())
+    g = np.linspace(-1, 1, n)
+    pts = []
+    for a in g:
+        for b in g:
+            pts += [(sx, a * sy, b * sz), (-sx, a * sy, b * sz), (a * sx, sy, b * sz),
+                    (a * sx, -sy, b * sz), (a * sx, b * sy, sz), (a * sx, b * sy, -sz)]
+    return np.array(pts)
+
+
+def push_gaps(links, joints, radius=0.30):
+    """Smallest gap between the large sphere seated in the V and each robot link (stowed pose)."""
+    c = np.array([seat_x(radius), 0.0, radius])
+    poses = link_poses(joints, {})
+    gaps = {}
+    for name, shapes in links.items():
+        for kind, T_local, geom in shapes:
+            if kind != 'collision' or name not in poses:
+                continue
+            T = poses[name] @ T_local
+            P = dense_points(geom)
+            W = (T[:3, :3] @ P.T).T + T[:3, 3]
+            gaps[name] = min(gaps.get(name, 9.0), float(np.min(np.linalg.norm(W - c, axis=1)) - radius))
+    return gaps
 
 
 def gate_box(shapes):
@@ -204,15 +260,15 @@ def main():
           f'left {PAD / 2 - y1:.3f}  right {y0 + PAD / 2:.3f}   -> {"PASS" if fits else "FAIL"}')
 
     limits = {j['name']: j['upper'] for j in joints if j.get('upper') is not None}
-    print('\nCAGE poses (gate raised must clear the object, gate lowered must not touch it):')
+    print('\nCAGE poses (net raised must clear the object, net lowered must sit round it without touching):')
     for obj in OBJECTS:
         q = cage_pose(obj, links, joints)
         q_up = dict(q, gate_joint=0.0)
-        g_dn = object_gap(obj, gate_box(robot_shapes(links, joints, q, ('collision',))))
-        g_up = object_gap(obj, gate_box(robot_shapes(links, joints, q_up, ('collision',))))
+        g_dn = net_gap(obj, links, joints, q)
+        g_up = net_gap(obj, links, joints, q_up)
         ex = extents(robot_shapes(links, joints, q))
         within = all(0.0 <= v <= limits.get(n, 9) for n, v in q.items())
-        good = g_up > 0.02 and 0.0 < g_dn < 0.05 and within
+        good = g_up > 0.02 and 0.0 < g_dn < 0.03 and within
         ok &= good
         print(f'  {obj:13s} seat x {seat_x(OBJECTS[obj][1]):.3f}  boom reach {q["boom_1_joint"] * 2:.3f}  '
               f'gate drop {q["gate_joint"]:.3f}  | gap raised {g_up:+.3f}  lowered {g_dn:+.3f}  '
@@ -250,7 +306,8 @@ def draw(links, joints, path):
     from matplotlib.patches import Circle, Rectangle
 
     fig, axes = plt.subplots(2, 2, figsize=(11, 9))
-    cases = [('Stowed (spawn)', {}, None), ('Caging the large sphere', cage_pose('large_sphere', links, joints), 'large_sphere')]
+    cases = [('Stowed (spawn)', {}, None),
+             ('Caging the large sphere', cage_pose('large_sphere', links, joints), 'large_sphere')]
     for col, (title, q, obj) in enumerate(cases):
         top, side = axes[0, col], axes[1, col]
         shapes = robot_shapes(links, joints, q, ('collision',))
@@ -265,7 +322,8 @@ def draw(links, joints, path):
             kind, r, h = OBJECTS[obj]
             sx = seat_x(r)
             top.add_patch(Circle((sx, 0), r, fill=False, ec='#2b6cff' if obj == 'large_sphere' else 'red', lw=2))
-            side.add_patch(Circle((sx, r), r, fill=False, ec='#2b6cff', lw=2) if kind == 'sphere' else
+            side.add_patch(Circle((sx, r), r, fill=False, ec='#2b6cff' if obj == 'large_sphere' else 'red', lw=2)
+                           if kind == 'sphere' else
                            Rectangle((sx - r, 0), 2 * r, h, fill=False, ec='green', lw=2))
         top.add_patch(Rectangle((-PAD / 2, -PAD / 2), PAD, PAD, fill=False, ec='#7aa7ff', lw=1.5, ls='--'))
         side.axhline(0, color='grey', lw=1)

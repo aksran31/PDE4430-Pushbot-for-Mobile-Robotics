@@ -6,12 +6,31 @@ Each step ends with something you can **see working** and **one git commit**. Th
 | Step | What you build | You can see |
 |---|---|---|
 | 0 | One working copy inside WSL, opened from VS Code | `code .` opens the repo, `git push` works |
-| **1** | **Robot model (URDF): body, V cradle, telescoping boom, drop gate, sensors** | **Robot in RViz, sliders move the boom and gate, footprint check PASS** |
+| **1** | **Robot model (URDF): body, V cradle, boom, drop gate, sensors** | **Robot in RViz, sliders move the boom and gate, footprint check PASS** |
 | 2 | Gazebo + ros2_control: driving + cage joints, LiDAR, camera | Robot on the start pad, drives with the keyboard |
-| 3 | Cage controller node (`stow / open / cage / release`) + console | Cage the large sphere by hand and push it into the bay (**minimum pass**) |
-| 4 | Perception: yellow strip + object colours, LiDAR self-filter | Boxes on the objects in RViz |
-| 5 | Autonomy state machine | Robot delivers on its own (**excellent**) |
+| 3 | Cage node (`cage_small / cage_large / release / stow`) + keyboard console | Cage the big sphere by hand and carry it into the bay (**minimum pass**) |
+| 4 | Camera perception + **autopilot** (keys 1 / 2 / 3 / 4) | Robot finds, cages and delivers objects by itself (**excellent**) |
+| 5 | SLAM map of the arena (slam_toolbox, as in Session 2) | `maps/assessment_bay.pgm` |
+| 6 | Save every version in git (tags) | `git checkout v2-lite` etc. |
 | 6 | README, architecture, rqt_graph, video | Submission |
+
+---
+
+## Design history: v1 → Lite → v3 (what testing taught us)
+
+Put this in your report and video: design changes driven by tests are evidence for the *Approach* marks.
+
+| Version | Idea | What testing in Gazebo showed |
+|---|---|---|
+| **v1** (branch `backup/tall-webslinger`) | V cradle + 2-stage boom at 0.86 m + **flat** drop gate; cages all three | Tipped over: a 0.2 m object wedged between the V and a wheel, both casters were on the centre line, and the 60 N gate could lever the robot up when it landed on a sphere. The big sphere (0.60 m) rolled out **round the edge** of the 0.36 m flat gate on turns |
+| **Lite** (git history) | Low single boom; big sphere only pushed | Stable, but the big sphere couldn't be caged, and pushing it meant lining up perfectly |
+| **v3** (tag `v3-web-net`) | v1's tall boom, plus every stability fix, plus a **V-shaped "web net"** gate; autopilot fetch + deliver | The cage held, but: the bay estimate could creep away (objects left between pillars), the autopilot pushed the cylinder instead of caging it, fast turns flung the big sphere out, and there was no way to notice an empty cage |
+| **v4** (tag `v4`) | v3, plus SLAM pose, anchored bay, LiDAR seat check, cargo check with re-fetch, look-out search, home / bay commands, faster | Still tipped once (net pressing on a cylinder); the bay was still sometimes missed |
+| **v5** (now) | **pull-in cage** (net dropped in clear space beyond the object, then pulled in), **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | see Step 4 |
+
+Stability fixes kept from the testing: cheek plates close the V/wheel pocket; front casters sit at the corners; a 4 kg
+chassis keeps the centre of mass low; the gate is limited to 10 N (it can't lift the robot); the robot creeps forward
+while caging, so a rolling sphere stays in the V.
 
 ---
 
@@ -99,9 +118,9 @@ base_footprint (on the floor)
     ├── mast_link               fixed       red mast + top rail
     ├── lidar_link              fixed       scan plane 0.37 m (above cradle and gate tops)
     ├── camera_link             fixed       the "eyes", pitched 0.4 rad down
-    └── boom_1_link             PRISMATIC x  0 .. 0.32 m   (stage 1)
-        └── boom_2_link         PRISMATIC x  0 .. 0.32 m   (stage 2)
-            └── gate_link       PRISMATIC -z 0 .. 0.60 m   (drop gate on the "web line")
+    └── boom_1_link             PRISMATIC x  0 .. 0.32 m   (boom stage 1)
+        └── boom_2_link         PRISMATIC x  0 .. 0.32 m   (boom stage 2)
+            └── gate_link       PRISMATIC -z 0 .. 0.64 m   (V-shaped "web net" on the web line)
 ```
 
 **Why this shape works for all three objects**
@@ -110,10 +129,11 @@ base_footprint (on the floor)
   at x = 0.25 m, and the large sphere rests on both arms at x = 0.47 m (its centre stays on the robot's centre line).
 * Plates from 0.04 to 0.34 m touch the small sphere at its equator (0.10 m), the large one at its equator (0.30 m),
   and the cylinder along a line whose middle is about 0.19 m high, which is under its 0.20 m centre of mass, so it slides and does not tip.
-* The boom is 0.86 m up, above the 0.60 m sphere. The gate drops in front of the object, and then the object
-  is trapped between the arms and the gate (a **caging grasp**). Nothing squeezes and nothing attaches.
+* The boom (0.86 m up, above the 0.60 m sphere) slides the **V-shaped net** out over the object, and the net
+  drops in front of it: to the big sphere's equator (0.30 m), or low (0.10 m) for the small sphere and the cylinder.
+  The object is then trapped between the cradle V and the net V (a **caging grasp**). Nothing squeezes and nothing attaches.
 
-**Size (the 0.5 m rule).** With every joint at 0 (= how Gazebo spawns it) the robot is 0.43 m long and 0.44 m wide,
+**Size (the 0.5 m rule).** With every joint at 0 (= how Gazebo spawns it) the robot is 0.43 m long and 0.46 m wide,
 and it sits inside the pad with at least 2 cm to spare on every side. The boom and gate only extend after spawning,
 which the world README allows ("Parts may fold out after spawning").
 
@@ -159,7 +179,7 @@ What happens, line by line:
 ### Things to try (and why)
 
 ```bash
-# 1. Slide boom_1 and boom_2 to the same value, then drop gate_joint. The gate goes out and down.
+# 1. Slide boom_1_joint and boom_2_joint to the same value, then drop gate_joint. The net goes out and down.
 
 # 2. See the data behind it (second terminal, source first):
 ros2 topic list                       # /joint_states /robot_description /tf /tf_static
@@ -178,15 +198,16 @@ python3 tools/check_footprint.py /tmp/webslinger.urdf --draw images/step1_footpr
 Expected output of the check:
 
 ```
-STOWED footprint: x -0.200 .. +0.229  (0.429 m)   y -0.220 .. +0.220  (0.440 m)   height 1.09 m
-  margin to the 0.5 m pad edges: front 0.021  back 0.050  left 0.030  right 0.030   -> PASS
-  small_sphere  ... boom reach 0.169  gate drop 0.590 | gap raised +0.451  lowered +0.012 -> PASS
-  cylinder      ... boom reach 0.169  gate drop 0.590 | gap raised +0.240  lowered +0.012 -> PASS
-  large_sphere  ... boom reach 0.587  gate drop 0.400 | gap raised +0.161  lowered +0.012 -> PASS
+STOWED footprint: x -0.200 .. +0.229  (0.429 m)   y -0.230 .. +0.230  (0.459 m)   height 1.10 m
+  margin to the 0.5 m pad edges: front 0.021  back 0.050  left 0.020  right 0.020   -> PASS
+  small_sphere  ... boom reach 0.185  gate drop 0.620 | gap raised +0.451  lowered +0.012 -> PASS
+  cylinder      ... boom reach 0.185  gate drop 0.620 | gap raised +0.240  lowered +0.012 -> PASS
+  large_sphere  ... boom reach 0.603  gate drop 0.420 | gap raised +0.160  lowered +0.011 -> PASS
+RESULT: PASS
 ```
 
-So the stowed robot fits the pad, the raised gate clears every object, and the lowered gate stops 1.2 cm in front of
-each one, which is a cage that never squeezes. Change any size in the xacro and run this again before you commit.
+So the stowed robot fits the pad, the raised net clears every object, and the lowered net sits about 1 cm from
+each one on all three of its plates, which is a cage that never squeezes. Change any size in the xacro and run this again before you commit.
 
 ### Commit
 
@@ -223,7 +244,7 @@ Like the course PushBot, Webslinger's motors are driven through **ros2_control**
  ─────────────────────────                  ─────────────────────────────────────────────
   /cmd_vel (TwistStamped) ──► diff_drive_controller ──► left/right_wheel_joint  (velocity)
                               │ wheel encoders ──► /odom + TF odom→base_footprint
-  /cage_controller/commands ──► cage_controller ──► boom_1, boom_2, gate      (position)
+  /cage_controller/commands ──► cage_controller ──► boom, gate                (position)
   (Float64MultiArray)
                               joint_state_broadcaster ──► /joint_states ──► robot_state_publisher ──► TF
   LiDAR, camera (Gazebo sensors) ──► ros_gz_bridge ──► /scan, /camera/image, /camera/camera_info, /clock
@@ -235,7 +256,7 @@ Like the course PushBot, Webslinger's motors are driven through **ros2_control**
   and what is **read back** (position, velocity).
 * **Controllers** are plug-ins that turn a ROS message into joint commands. `diff_drive_controller` does the wheel
   maths (wheel_separation 0.40 m, wheel_radius 0.05 m: these **must** match the URDF). `cage_controller`
-  (a `JointGroupPositionController`) takes 3 numbers: `[boom_1, boom_2, gate]` in metres.
+  (a `JointGroupPositionController`) takes 2 numbers: `[boom, gate]` in metres.
 * **ros_gz_bridge** copies the clock and sensor topics from Gazebo's own transport to ROS. The objects' ground-truth
   pose topics are **not** bridged, because rule 1 says the robot must not use them.
 * `use_sim_time: True` on every node makes them use Gazebo's clock instead of the PC clock.
@@ -284,20 +305,20 @@ while you type. (`stamped:=true` because Jazzy's diff_drive_controller expects `
 # stowed (spawn pose)
 ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.0, 0.0, 0.0]}"
 
-# LARGE sphere: 1) boom out, gate still UP     2) then drop the gate to the sphere's equator
-ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.0]}"
-ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.40]}"
+# LARGE sphere: 1) boom out, net still UP     2) then drop the net to the sphere's equator
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.3013, 0.3013, 0.0]}"
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.3013, 0.3013, 0.42]}"
 
-# SMALL sphere or CYLINDER: 1) short reach, gate up   2) gate down low
-ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.085, 0.085, 0.0]}"
-ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.085, 0.085, 0.59]}"
+# SMALL sphere or CYLINDER: 1) short reach, net up   2) net down low
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.0925, 0.0925, 0.0]}"
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.0925, 0.0925, 0.62]}"
 
-# release: lift the gate (then reverse away)
-ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.294, 0.294, 0.0]}"
+# release: lift the net (then reverse away)
+ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.3013, 0.3013, 0.0]}"
 ```
 
 Always send it in **two** commands: boom first, gate second. The controller moves all three joints at the same
-time, so a single `[0.294, 0.294, 0.40]` from stowed would drop the gate *while* the boom is still sliding, and the gate
+time, so a single `[0.3013, 0.3013, 0.42]` from stowed would drop the gate *while* the boom is still sliding, and the gate
 would land on top of the sphere. Step 3's cage node does this sequencing for you.
 
 **First real test (this is the minimum pass, so film it):** drive into the large sphere until it sits in the V,
@@ -353,9 +374,9 @@ gate. Step 3 puts that knowledge into code:
        └──/cmd_vel (TwistStamped)──► diff_drive_controller     /joint_states (where the joints really are)
 ```
 
-* **`web_cage`** turns one word (`cage_large`, `cage_small`, `release`, `stow`) into **ordered steps** and only
+* **`web_cage`** turns one word (`cage_small`, `cage_large`, `release`, `stow`) into **ordered steps** and only
   starts a step when `/joint_states` shows the previous one has been reached:
-  `cage_large` = gate up → boom out → gate down in front of the sphere.
+  `cage_large` = net up → boom out → net down in front of the sphere.
 * **Safety checks** in the same node:
   * The gate **never presses on an object**. If it stops moving on the way down (the object isn't fully in the V, so the
     gate lands on top of it), it goes straight back up and the state says `BLOCKED`.
@@ -401,81 +422,63 @@ ros2 run bay_pusher spidey_console
 ```
 
 ```
- DRIVE - hold to move, let go to stop      WEB CAGE (capture)
-   W / up      forward                       1   cage small sphere / cylinder
-   S / down    back                          2   cage large sphere
-   A / left    turn left                     R   release (gate up)
-   D / right   turn right                    T   tuck (gate up + boom in)
-   Q / E       curve forward-left / right
-   space       stop now                      Ctrl+C  quit (stops the robot)
-   + / -       speed gear: slow / normal / fast
+ WEBSLINGER CONSOLE
+ DRIVE  (hold to move, let go to stop)
+   W / up     forward    S / down   back
+   A / left   turn left  D / right  turn right
+   Q / E      curve forward-left / right
+   space      stop now   + / -      gear
+ WEB CAGE
+   C  cage small sphere / cylinder } creeps
+   B  cage BIG sphere              } forward
+   R  release (net up)     T  tuck (boom in)
+ AUTOPILOT (find, cage, deliver to the bay)
+   1 small sphere  2 big sphere  3 cylinder
+   4 all three     5 go to bay   0 go home
+   drive key / space = stop the autopilot
+ Ctrl+C  quit (stops the robot)
 ```
+
+While the big sphere is caged, the console caps the turn rate (0.45 rad/s): faster turns can fling it out.
+The cage line also shows the **cargo check**: `[cargo OK large_sphere]`, or `[!! CAGE EMPTY - object lost !!]`.
 
 How "hold to move" works in a terminal: the terminal only reports key *presses*, but a held key auto-repeats
 (first repeat after about 0.5 s). The console keeps moving while presses keep arriving and stops 0.6 s after the
 last one. If the robot stutters while you hold a key, your keyboard's repeat delay is longer than that:
 `ros2 run bay_pusher spidey_console --ros-args -p hold_timeout:=0.9`.
 
-### The capture motion, step by step
+### Caging an object by hand
 
 ```
- approach (gate up, boom in)     seat it in the V          press 1 / 2: the cage closes          carry, then R
-        ┌───┐                         ┌───┐                ┌───┐ ════ boom ════╗                   gate up,
-   ●    │ V │  →  drive in slowly  →  │ V●│  →  gate up →  │ V●│  boom out  →  ║ gate drops   →    reverse away
-        └───┘                         └───┘                └───┘               ▼ in front
+ approach (cage tucked)      seat it in the V        press C / B: robot creeps, net closes     carry, then R
+        ┌───┐                     ┌───┐              ┌───┐ ═══ boom ═══╗                  net up,
+   ●    │ V │  →  slow, in  →     │ V●│  →  net up →  │ V●│ boom out →  ║ net drops    →   reverse away
+        └───┘                     └───┘              └───┘             ▼ in front
 ```
 1. **Approach** in the *normal* gear with the cage tucked (spawn pose).
-2. **Seat**: switch to *slow* (`-`), line the object up with the middle of the V, and hold `W` until it stops
-   against both arms. A round object rolls to the centre by itself.
-3. **Cage**: `1` (small sphere / cylinder) or `2` (large sphere). Watch the console go
-   `raising gate → extending boom → dropping gate → CAGED_…`. Don't drive while it says `MOVING`.
-4. **Carry**: now you can turn and drive. The V pushes the object and the gate stops it rolling away or sliding off.
-5. **Release** inside the bay: `space`, `R` (gate up), then hold `S` to back out. `T` tucks the cage for the next object.
+2. **Seat**: switch to *slow* (`-`), line the object up with the middle of the V, and hold `W` until it touches
+   **both** arms. A round object rolls to the centre by itself.
+3. **Cage**: press `B` (big sphere) or `C` (small sphere / cylinder) and let the robot stand still. The console goes
+   `raising net → extending boom → dropping net → pulling in → CAGED_… | done`: the net goes out past the object,
+   drops onto clear floor, and pulls the object snugly into the V.
+4. **Carry**: now you can turn and drive. Turn gently (normal gear).
+5. **Release** inside the bay: `R` (net up), then hold `S` to back out. `T` tucks the cage for the next object.
 
-### Delivering the large sphere (the minimum-pass run, film it)
+If you get `BLOCKED`, the object wasn't fully in the V and the net landed on it. The net has already lifted
+itself. Back off a little, push in again, press `B`/`C` again.
 
-Map (world coordinates, metres): pad (0, -2.6) facing north (+y); **bay opening straight ahead at (0, 1.6)**,
-facing south; blue sphere at **(2.2, 0)**, ahead-right; an obstacle at (1.0, -1.5) sits on the direct line to the
-sphere, so go round it in an L:
+Where the objects start (fixed layout, world frame): **big sphere (2.2, 0)**, **small sphere (-2.2, -1.5)**,
+**cylinder (-2.5, 2.5)**. The pad is at (0, -2.6) facing north, and the **bay opening is straight ahead at (0, 1.6)**.
 
-```
-   y
- 1.6 ─ ─ ─ [ BAY ]═══ yellow strip                     (obstacle 1.8, 1.0)
-   0          ↑ 4. carry in            ●  blue sphere (2.2, 0)
-              │ ← ← ← ← 3. carry west  ↑ 2. turn north, push in, press 2
- -0.8         ┌ → → → → → → → → → → → ┘   1b. east ~2.2 m
-              │ 1a. north ~1.8 m                (obstacle 1.0, -1.5)
- -2.6       [pad]
-              x=0                     x=2.2
-```
-
-1. **To the sphere:** hold `W` to drive north ~1.8 m (y ≈ -0.8, which keeps clear of the obstacle). Hold `D` to turn
-   right 90° (facing east), then hold `W` ~2.2 m until you are directly south of the sphere (x ≈ 2.2). Hold `A` to face north.
-2. **Seat it:** `-` for the slow gear, hold `W` until the sphere **sits in the V**. Watch it roll to the middle.
-3. **Cage it:** press `2`. The console shows `MOVING | raising gate` → `extending boom` → `dropping gate` →
-   `CAGED_LARGE | done`. The sphere is now trapped between the V and the gate, so the robot can turn and carry it.
-4. **Carry it:** `+` back to normal. `A` to face west, `W` back to x ≈ 0 (in line with the bay), `D` to face north.
-   Line up square to the yellow strip (slow gear and taps for the last bit), then hold `W` straight in.
-5. **Release:** once the sphere is past the strip (the robot's front is roughly on the strip), `R` (gate up), then
-   hold `S` to back out. The sphere stays in the bay. `T` tucks the cage back in.
-
-If you get `BLOCKED`, the sphere wasn't fully in the V: back off a little, push in again, press `2` again.
-
-Do the same with `1` for the small sphere and the cylinder.
-
-**Check your result** with the course's checker (testing only, it uses ground truth):
-
-```bash
-ros2 launch assessment_bay bay_checker.launch.py
-ros2 topic echo /assessment/bay_status
-```
+**Parking in the bay** (it's only 1.0 m x 1.2 m): deliver the **big sphere first** and park it at the back. The small
+ones then fit in the two front corners. The autopilot follows the same rule.
 
 ### Look inside
 
 ```bash
 ros2 node list                            # /web_cage /spidey_console /controller_manager ...
 ros2 topic echo /web_cage/state           # the cage's state changes
-ros2 topic pub --once /web_cage/command std_msgs/msg/String "{data: cage_large}"   # without the console
+ros2 topic pub --once /web_cage/command std_msgs/msg/String "{data: cage}"   # without the console
 rqt_graph                                 # now shows spidey_console -> web_cage -> cage_controller
 ```
 
@@ -507,7 +510,245 @@ from Step 0, or `git config --global credential.helper store` (this saves the to
 |---|---|
 | `No executable found` for `web_cage` / `spidey_console` | you did not rebuild after unzipping (`colcon build`) |
 | console says `waiting for /web_cage/state` | `web_cage` is not running: is it in the launch output? `ros2 node list` |
-| `cage_large: no joint states yet` | the controllers are not active yet: wait for the three `activated` lines |
+| `cage: no joint states yet` | the controllers are not active yet: wait for the three `activated` lines |
 | `BLOCKED` every time | the object is not seated: drive in further; check that the sphere is touching both V arms |
 | keys do nothing | the console terminal must be the selected window |
 | robot stutters while a key is held | raise `hold_timeout` (see the key table above) |
+
+
+---
+
+## Step 4 - camera perception and the fetch autopilot
+
+### The idea
+
+Driving up to an object and seating it exactly in the middle of the V is the fiddly part by hand. Step 4 lets the
+robot do it:
+
+```
+ /camera/image ──► object_detector ──/webslinger/<object> (PointStamped, robot frame)──► auto_pilot
+                       │  colour blobs → 3-D position                                       │  /odom (wheel odometry)
+                       └─/webslinger/debug_image, /webslinger/markers (RViz)               │  /web_cage/state
+                                                                                           ▼
+ spidey_console ──/autopilot/command (fetch_large | fetch_small | fetch_cylinder | cancel)──►  /cmd_vel, /web_cage/command
+```
+
+**What changed in v5, and why:**
+
+* **Pull-in cage** (`B` / `C`, and the autopilot): net up → boom out **15 cm past** the object → net down onto
+  clear floor → boom **pulls back** until the net closes round the object and draws it snugly into the V.
+  Before, the net was dropped right in front of the object, and a sphere that had rolled a few cm forward got the
+  net on top of it, which led to the blocks and the tip-overs. Now the net can't land on the object, and a half-seated
+  object gets pulled in. `web_cage` treats "the boom stopped while pulling in" as success (the net is snug), and
+  "the boom hit a wall going out, but already past the cage pose" as "drop it here". The robot no longer creeps
+  while caging.
+* **LiDAR finds the bay.** Its three walls (0.5 m high) are clearly in the scan even when a caged sphere blocks the
+  camera. Once a second, near the bay, the wall model (two side walls 1.1 m apart and a back wall) is matched against
+  the scan, trying shifts of up to ±0.4 m and small turns, and the bay estimate moves onto the best match. A 30 cm
+  error in the map gets corrected.
+* **It never lets go outside the bay**: before releasing, the LiDAR must show a bay wall on **both** sides.
+  If not, it backs out, lines up again (twice at most), and otherwise stops **with the object still caged**.
+* **Tilt guard**: an IMU on the chassis. Leaning past 12° → the autopilot stops, the net lifts, and the
+  console stops driving and shows `TILT`.
+* **Objects in corners**: the pull-in cage needs about 15 cm of floor beyond the object for the net. If the object is
+  jammed right against a wall, it can't be caged in place. Nudge it out with a short push first, or let the
+  autopilot's cage attempt fail and take over.
+
+**What changed in v4, and why** (each from a test run in Gazebo):
+
+| Problem seen | Cause | Fix |
+|---|---|---|
+| Object left between pillars / in a corner instead of the bay | (1) every sighting of the yellow strip nudged the bay estimate, and the "is this plausible?" check compared it with the *already-nudged* estimate, so a strip partly cut off at the image edge (biased centre) could walk it away step by step; (2) wheel-odometry drift on long runs | (1) the bay stays **anchored to the map**: max 25 cm correction, whole-strip sightings only; (2) **SLAM** (slam_toolbox) runs with the simulation and the autopilot uses its drift-corrected `map` pose |
+| Autopilot pushed the cylinder along instead of caging it | the LiDAR also sees the cylinder; when the camera's range was a bit off, avoidance took the cylinder itself for an obstacle | wider "this is the target" zone in avoidance, and a **LiDAR seat check**: when the big sphere or cylinder is seen right in the V, cage at once |
+| Cylinder not carried | net held it at 0.02 - 0.18 m, under its centre of mass | net now spans 0.08 - 0.24 m: across the cylinder's centre of mass *and* the small sphere's equator |
+| Big sphere flung out on fast turns | turn rate, and a weak (10 N) net that a sphere could push up | turn rate capped while carrying it (console and autopilot); net holds with 20 N (still can't lift the robot) |
+| "CAGED" but nothing in the cage | no check | **cargo check**: LiDAR for the big sphere and cylinder, camera for the small sphere. The autopilot resets the cage and **goes back for a lost object** (twice at most) |
+| Search only turned on the spot | - | after a full turn, it drives to the nearest unvisited **look-out point** (`params.yaml`) and looks again |
+| Too slow | - | ~1.6x faster everywhere; Gazebo on your PC runs at ~25 % real time, so it still looks slow on screen |
+
+**Why not side covers / magnets?** A magnet that holds the *object* is exactly what rule 2 forbids ("attach them to
+the robot"), and the objects aren't magnetic anyway. Covers that close the *sides* would have to unfold wider than
+the 0.5 m spawn square, and then the robot would no longer fit the bay's 1.0 m opening with an object beside it.
+The net's V already closes the front-sides. The real causes of the escapes (turning too fast, a net too weak to stay
+down) are fixed above, and the cargo check catches anything that still gets out.
+
+**Why the camera can't see past a caged object:** the camera looks forward and down, so a 0.6 m sphere in the cage
+fills its view. That is expected: while carrying, the robot drives on SLAM + LiDAR, not the camera. A higher camera
+would be blocked by the raised net instead. The camera does its job **before** the capture: searching and approaching.
+
+**`object_detector`** (`vision.py`):
+1. Turns each image into HSV and keeps strongly coloured pixels: blue = large sphere, red = small sphere, green =
+   cylinder, yellow = bay strip. A high saturation threshold ignores the floor, the walls, the light-blue start pad
+   and the robot's own black/white parts. That's why the robot's camera-facing parts are black and white.
+2. Takes the biggest blob of each colour.
+3. Works out **where** it is with a pinhole camera model (focal length from the 80° field of view, or from
+   `/camera/camera_info`). Each pixel becomes a ray, rotated by the camera's 0.4 rad downward tilt.
+   * **Object:** its real radius is known, so the angle between the rays through its left and right edges gives its
+     distance: `distance = radius / sin(half-angle)`.
+   * **Strip:** it lies on the floor, so each strip pixel is where its ray hits the ground.
+4. Objects cut off by the image border aren't published, because their range would be wrong.
+
+The synthetic-image tests (`test/test_vision.py`) put objects at known places, draw them as the camera would see
+them, and check the detector finds them. The error is under 3 % out to 3.5 m.
+
+**Plausibility checks** (`vision.plausible`): a blob only counts as an object if its **shape** fits (a sphere is about
+as tall as wide, the cylinder is taller than wide) and its **size** fits its distance (the height of the centre that
+the computed position implies must match the real object). A 1 m pillar, even one that looked green, fails both.
+
+**`auto_pilot`** (`autopilot.py`): three layers, each a small state machine.
+
+| Layer | States |
+|---|---|
+| **Fetch** an object | SEARCH (turn on the spot until the camera sees it) → TURN → APPROACH (steer to keep it centred and **round pillars seen by the LiDAR**) → COMMIT (last ~0.35 m on odometry, because the object drops out of the bottom of the image) → CAGE (`cage_small`/`cage_large` while creeping) → (BACKOFF + retry once if the net is BLOCKED) |
+| **Deliver** it | STAGE (drive round obstacles to a point 1.3 m in front of the bay, then face it) → ENTER (straight in on odometry, holding its parking lane) → RELEASE → EXIT (reverse out) → TUCK |
+| **Mission** | fetch + deliver for one object (keys 1 / 2 / 3) or all three (key 4, big sphere first); an object that can't be found is skipped and reported |
+
+* **Obstacle avoidance** (`avoid` + `Detour`): LiDAR points in a corridor ahead push the robot sideways and slow it
+  down. If something blocks the way, the robot **commits** to one side, turns until the corridor is clear, and drives
+  0.5 m past it before heading for its goal again. Pointing at the goal and avoiding the obstacle pull in opposite
+  directions, so without that commitment the robot would dither in place.
+  The object it is fetching, and the object it carries in the cage, are left out of the avoidance.
+* **Where is the bay?** `config/params.yaml` holds the static map facts (start pad, bay opening, direction into the
+  bay), the same kind of information a SLAM map gives. The **objects' positions are never given**: the camera finds
+  them (rule 1). Each time the camera sees the yellow strip, the bay position is pulled towards what it sees.
+* **Parking**: big sphere first → back centre, small ones → front corners. Small ones first → back corners, big sphere
+  → front centre. Any order that would trap an object is refused, with the reason.
+* Everything runs in the **odom frame** (wheel odometry, origin = the start pad).
+
+`test/test_autopilot.py` runs all of this in a simulated copy of the arena: the real pillar, wall and bay
+positions, a camera with an 80° view, a LiDAR, and objects that get pushed, caged and released. It checks that each
+object is fetched, that all three get delivered **in any requested order**, that they end up parked apart inside the
+bay, and that **nothing is ever hit**.
+
+### Files in this step
+
+| File | What it is |
+|---|---|
+| `bay_pusher/vision.py` | colour blobs + camera geometry (pure Python + OpenCV) |
+| `bay_pusher/object_detector.py` | the ROS node: image in, positions + markers + debug image out |
+| `bay_pusher/autopilot.py` | fetch / deliver / mission state machines + obstacle avoidance (pure Python) |
+| `bay_pusher/auto_pilot_node.py` | the ROS node around it (odom, scan, detections, cage state) |
+| `config/params.yaml` | the bay map for the autopilot |
+| `bay_pusher/console_keys.py`, `spidey_console.py` | keys `1 / 2 / 3 / 4`, autopilot status line; the console goes quiet while the autopilot drives |
+| `test/test_vision.py`, `test/test_autopilot.py` | synthetic images; the simulated arena |
+| `launch/simulation.launch.py`, `config/sim.rviz` | start both nodes; RViz shows the detections |
+| `urdf/webslinger.urdf.xacro` | boom-tip sleeve now black (it can show at the top of the image) |
+
+### Commands
+
+```bash
+sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
+cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
+python3 -m pytest test -q                     # 60 passed
+cd ~/ros2_ws && colcon build --symlink-install
+ros2 launch bay_pusher simulation.launch.py
+ros2 run bay_pusher spidey_console            # second terminal
+```
+
+In RViz the **Camera (detections)** panel shows boxes with distance and angle, and coloured markers appear where the
+objects are.
+
+* `2`: the **big sphere**, all the way: find, cage, carry to the bay, park, back out. Do this first.
+* `1` / `3`: the **small sphere** / the **cylinder**, the same way.
+* `4`: **all three**, one after the other. The console's `auto:` line shows each phase.
+* `5`: drive to the **bay entrance** and face it. `0`: drive **home** to the start pad.
+* Any drive key or `space` cancels the autopilot and gives you control back.
+
+SLAM starts with the simulation (`slam:=false` to switch it off). The autopilot logs `using the SLAM map pose` once it has one.
+
+Check it without the console:
+
+```bash
+ros2 topic echo /webslinger/large_sphere          # where the camera sees the blue sphere (robot frame)
+ros2 topic pub --once /autopilot/command std_msgs/msg/String "{data: deliver_large}"
+ros2 topic pub --once /autopilot/command std_msgs/msg/String "{data: fetch_small}"     # find + cage only
+ros2 topic echo /autopilot/state
+```
+
+### Commit
+
+```bash
+git add bay_pusher/ test/ launch/ config/ urdf/ setup.py package.xml docs/step_by_step.md
+git commit -m "v5: pull-in cage, LiDAR bay detection + release check, IMU tilt guard"
+git push
+```
+
+### If something goes wrong
+
+| Symptom | Cause / fix |
+|---|---|
+| no boxes in the Camera panel | `ros2 topic hz /camera/image`: if nothing arrives, the bridge is down. If images arrive but there are no boxes, the colours differ from expected: send me a screenshot of the panel |
+| `FAILED | cannot see the ...` | the object is too far or hidden behind an obstacle: drive closer, then press the key again |
+| `REFUSED | ...` | that delivery order would trap an object in the bay: do the one it suggests first |
+| it goes round a pillar the long way, or hesitates | normal for reactive avoidance; if it gets stuck for good, take over (`space`), drive past, press the key again |
+| it stops short of / pushes past the seat | tell me by how much. The range or the `push_extra` (4 cm) needs adjusting |
+| robot turns the wrong way when searching | harmless: it searches with a full turn, so it still finds the object |
+
+---
+
+## Step 5 - a SLAM map of the arena
+
+Same as course Session 2 (slam_toolbox, online async), with our robot's frames and range.
+
+```bash
+# 1. empty arena (objects would be mapped as walls), cage tucked, no built-in SLAM
+ros2 launch bay_pusher simulation.launch.py spawn_objects:=false slam:=false
+# 2. second terminal: SLAM on its own, to build a clean map to keep
+ros2 launch bay_pusher slam.launch.py
+# 3. third terminal: drive slowly round the whole arena and round the bay
+ros2 run bay_pusher spidey_console
+# 4. save it
+cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics/maps
+ros2 run nav2_map_server map_saver_cli -f assessment_bay
+```
+
+You get `maps/assessment_bay.pgm` (a picture of walls, obstacles and the bay) and `.yaml` (its scale and origin).
+In RViz, add the **SLAM map** display, or it's already there in `sim.rviz`. Put a screenshot in the README.
+This is the "information gathered that would enable" autonomous delivery in the excellent band.
+Next would be Nav2 driving to the point in front of the bay opening with a caged object.
+
+Commit the map:
+
+```bash
+git add maps/ launch/slam.launch.py config/slam_params.yaml
+git commit -m "Add slam_toolbox mapping launch and the assessment_bay map"
+git push
+```
+
+
+---
+
+## Step 6 - save every version in git (tags)
+
+A **tag** is a permanent name for one commit, like a bookmark. `tools/save_versions.sh` rebuilds each version
+from its zip and makes one commit plus one tag per version, so the history shows how the design evolved:
+
+| Tag | Version |
+|---|---|
+| `v1-tall-webslinger` | the first tall robot (from your branch `backup/tall-webslinger`) |
+| `v2-lite` | Webslinger Lite |
+| `v2.1-lite-autopilot` | Lite + camera + fetch autopilot + SLAM launch |
+| `v3-web-net` | tall boom + V-shaped web net + deliver autopilot |
+| `v4` | SLAM pose, cargo check, look-outs, home / bay |
+| `v5` | this version: pull-in cage, LiDAR bay detection, tilt guard |
+
+```bash
+cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
+git add -A && git commit -m "Work in progress"          # only if git status shows changes
+cp tools/save_versions.sh /tmp/ && bash /tmp/save_versions.sh /mnt/c/Users/aksra/Downloads
+git push origin main --tags
+```
+
+The zips must still be in Downloads: `webslinger_lite_v1.zip`, `webslinger_lite_v2_autopilot.zip`,
+`webslinger_v3.zip`, `webslinger_v4.zip`, `webslinger_v5.zip` (any `(1)` copies are fine: the newest one is used).
+
+Look at an old version, then come back:
+
+```bash
+git tag                         # list them
+git checkout v2-lite            # the files now ARE that version (build + run it if you like)
+git checkout main               # back to the latest
+```
+
+On GitHub they appear under **Tags** (next to the branch menu). This is the "more sophisticated features in git"
+that the excellent band mentions. Say so in the README.
