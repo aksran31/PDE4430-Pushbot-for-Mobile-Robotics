@@ -300,9 +300,9 @@ Always send it in **two** commands: boom first, gate second. The controller move
 time, so a single `[0.294, 0.294, 0.40]` from stowed would drop the gate *while* the boom is still sliding, and the gate
 would land on top of the sphere. Step 3's cage node does this sequencing for you.
 
-**First real test (this is the minimum pass, so film it):** drive into the large sphere (straight ahead of the pad,
-at (2.2, 0)) until it sits in the V, send the two large-sphere commands, drive to the bay opening and through it,
-lift the gate and reverse out.
+**First real test (this is the minimum pass, so film it):** drive into the large sphere until it sits in the V,
+send the two large-sphere commands, drive to the bay opening and through it, then lift the gate and reverse out.
+The route is in Step 3 below. Step 3 also replaces these long commands with single keys.
 
 ### Look inside (worth knowing for the video and the documentation)
 
@@ -336,3 +336,178 @@ git push
 | Robot drives backwards / spins | wheel_separation / wheel_radius in controllers.yaml must match the URDF |
 | `/scan` or camera empty in RViz | `ros2 topic hz /scan`: if nothing arrives, the bridge is not running or the topic names differ (`gz topic -l`) |
 | Everything is very slow | normal for WSL + software rendering. Close RViz (`rviz:=false`) when you only need Gazebo |
+
+---
+
+## Step 3 - the web cage node and the keyboard console
+
+### The idea
+
+In step 2 you worked the cage by typing raw joint numbers, and you had to remember to send the boom *before* the
+gate. Step 3 puts that knowledge into code:
+
+```
+ spidey_console ──/web_cage/command (String)──► web_cage ──/cage_controller/commands──► cage_controller
+   (your keys)  ◄──/web_cage/state (String)────    │      (Float64MultiArray)           (ros2_control)
+       │                                           ▲
+       └──/cmd_vel (TwistStamped)──► diff_drive_controller     /joint_states (where the joints really are)
+```
+
+* **`web_cage`** turns one word (`cage_large`, `cage_small`, `release`, `stow`) into **ordered steps** and only
+  starts a step when `/joint_states` shows the previous one has been reached:
+  `cage_large` = gate up → boom out → gate down in front of the sphere.
+* **Safety checks** in the same node:
+  * The gate **never presses on an object**. If it stops moving on the way down (the object isn't fully in the V, so the
+    gate lands on top of it), it goes straight back up and the state says `BLOCKED`.
+  * If any joint stalls or a step takes longer than 10 s, it holds still and reports `STUCK`.
+  * Commands are refused until joint states arrive.
+* **`spidey_console`**: one terminal for everything, game-style WASD: **hold** a key to move, let go to stop.
+  A single tap is a short nudge, and the *slow* gear (0.08 m/s) is for lining up and seating objects.
+  Both help with the small, precise corrections the Performance mark counts.
+* The numbers (how far out and how far down for each object) are worked out in `cage_geometry.py` from the robot's
+  dimensions, not typed in by hand. The tests check them against the same poses `check_footprint.py` measured on the URDF.
+
+### Files in this step
+
+| File | What it is |
+|---|---|
+| `bay_pusher/cage_geometry.py` | V seat position, boom reach and gate drop for each object (pure Python) |
+| `bay_pusher/cage_sequencer.py` | step order + stall / timeout / blocked-gate checks (pure Python) |
+| `bay_pusher/web_cage_node.py` | the ROS node around the sequencer |
+| `bay_pusher/console_keys.py` | hold-to-drive WASD, gears, cage keys (pure Python) |
+| `bay_pusher/spidey_console.py` | the keyboard console node |
+| `test/test_cage.py` | 15 tests, including a fake cage that checks the step order and the BLOCKED/STUCK cases |
+| `setup.py` | new programs `web_cage` and `spidey_console` (the empty `main.py` entry point is gone) |
+| `launch/simulation.launch.py` | now also starts `web_cage` |
+
+Keeping the logic in plain-Python files with no ROS imports is deliberate: you can test it in a second with
+`pytest`, without starting Gazebo. Mention this in the Implementation part of your report (modularity, testing).
+
+### Commands (WSL)
+
+```bash
+cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
+unzip -o /mnt/c/Users/aksra/Downloads/step3_webslinger.zip
+python3 -m pytest test/ -v                 # 15 passed  (sudo apt install python3-pytest if missing)
+
+cd ~/ros2_ws && colcon build --symlink-install
+ros2 launch bay_pusher simulation.launch.py
+```
+
+Second terminal (it must be its own terminal, because it reads your key presses):
+
+```bash
+ros2 run bay_pusher spidey_console
+```
+
+```
+ DRIVE - hold to move, let go to stop      WEB CAGE (capture)
+   W / up      forward                       1   cage small sphere / cylinder
+   S / down    back                          2   cage large sphere
+   A / left    turn left                     R   release (gate up)
+   D / right   turn right                    T   tuck (gate up + boom in)
+   Q / E       curve forward-left / right
+   space       stop now                      Ctrl+C  quit (stops the robot)
+   + / -       speed gear: slow / normal / fast
+```
+
+How "hold to move" works in a terminal: the terminal only reports key *presses*, but a held key auto-repeats
+(first repeat after about 0.5 s). The console keeps moving while presses keep arriving and stops 0.6 s after the
+last one. If the robot stutters while you hold a key, your keyboard's repeat delay is longer than that:
+`ros2 run bay_pusher spidey_console --ros-args -p hold_timeout:=0.9`.
+
+### The capture motion, step by step
+
+```
+ approach (gate up, boom in)     seat it in the V          press 1 / 2: the cage closes          carry, then R
+        ┌───┐                         ┌───┐                ┌───┐ ════ boom ════╗                   gate up,
+   ●    │ V │  →  drive in slowly  →  │ V●│  →  gate up →  │ V●│  boom out  →  ║ gate drops   →    reverse away
+        └───┘                         └───┘                └───┘               ▼ in front
+```
+1. **Approach** in the *normal* gear with the cage tucked (spawn pose).
+2. **Seat**: switch to *slow* (`-`), line the object up with the middle of the V, and hold `W` until it stops
+   against both arms. A round object rolls to the centre by itself.
+3. **Cage**: `1` (small sphere / cylinder) or `2` (large sphere). Watch the console go
+   `raising gate → extending boom → dropping gate → CAGED_…`. Don't drive while it says `MOVING`.
+4. **Carry**: now you can turn and drive. The V pushes the object and the gate stops it rolling away or sliding off.
+5. **Release** inside the bay: `space`, `R` (gate up), then hold `S` to back out. `T` tucks the cage for the next object.
+
+### Delivering the large sphere (the minimum-pass run, film it)
+
+Map (world coordinates, metres): pad (0, -2.6) facing north (+y); **bay opening straight ahead at (0, 1.6)**,
+facing south; blue sphere at **(2.2, 0)**, ahead-right; an obstacle at (1.0, -1.5) sits on the direct line to the
+sphere, so go round it in an L:
+
+```
+   y
+ 1.6 ─ ─ ─ [ BAY ]═══ yellow strip                     (obstacle 1.8, 1.0)
+   0          ↑ 4. carry in            ●  blue sphere (2.2, 0)
+              │ ← ← ← ← 3. carry west  ↑ 2. turn north, push in, press 2
+ -0.8         ┌ → → → → → → → → → → → ┘   1b. east ~2.2 m
+              │ 1a. north ~1.8 m                (obstacle 1.0, -1.5)
+ -2.6       [pad]
+              x=0                     x=2.2
+```
+
+1. **To the sphere:** hold `W` to drive north ~1.8 m (y ≈ -0.8, which keeps clear of the obstacle). Hold `D` to turn
+   right 90° (facing east), then hold `W` ~2.2 m until you are directly south of the sphere (x ≈ 2.2). Hold `A` to face north.
+2. **Seat it:** `-` for the slow gear, hold `W` until the sphere **sits in the V**. Watch it roll to the middle.
+3. **Cage it:** press `2`. The console shows `MOVING | raising gate` → `extending boom` → `dropping gate` →
+   `CAGED_LARGE | done`. The sphere is now trapped between the V and the gate, so the robot can turn and carry it.
+4. **Carry it:** `+` back to normal. `A` to face west, `W` back to x ≈ 0 (in line with the bay), `D` to face north.
+   Line up square to the yellow strip (slow gear and taps for the last bit), then hold `W` straight in.
+5. **Release:** once the sphere is past the strip (the robot's front is roughly on the strip), `R` (gate up), then
+   hold `S` to back out. The sphere stays in the bay. `T` tucks the cage back in.
+
+If you get `BLOCKED`, the sphere wasn't fully in the V: back off a little, push in again, press `2` again.
+
+Do the same with `1` for the small sphere and the cylinder.
+
+**Check your result** with the course's checker (testing only, it uses ground truth):
+
+```bash
+ros2 launch assessment_bay bay_checker.launch.py
+ros2 topic echo /assessment/bay_status
+```
+
+### Look inside
+
+```bash
+ros2 node list                            # /web_cage /spidey_console /controller_manager ...
+ros2 topic echo /web_cage/state           # the cage's state changes
+ros2 topic pub --once /web_cage/command std_msgs/msg/String "{data: cage_large}"   # without the console
+rqt_graph                                 # now shows spidey_console -> web_cage -> cage_controller
+```
+
+### Commit
+
+First, give git your real name and email, so GitHub links the commits to your account:
+
+```bash
+git config --global user.name "Akamksha"
+git config --global user.email "akamksharanil@gmail.com"
+```
+
+Then commit:
+
+```bash
+cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
+git add bay_pusher/ test/test_cage.py setup.py launch/simulation.launch.py docs/step_by_step.md
+git status
+git commit -m "Add web_cage sequencer node with stall/blocked safety checks, spidey_console teleop, tests"
+git push
+```
+
+GitHub asks for a *token*, not your account password. To stop typing it every time, use the Windows login helper
+from Step 0, or `git config --global credential.helper store` (this saves the token in a plain file in your home folder).
+
+### If something goes wrong
+
+| Symptom | Cause / fix |
+|---|---|
+| `No executable found` for `web_cage` / `spidey_console` | you did not rebuild after unzipping (`colcon build`) |
+| console says `waiting for /web_cage/state` | `web_cage` is not running: is it in the launch output? `ros2 node list` |
+| `cage_large: no joint states yet` | the controllers are not active yet: wait for the three `activated` lines |
+| `BLOCKED` every time | the object is not seated: drive in further; check that the sphere is touching both V arms |
+| keys do nothing | the console terminal must be the selected window |
+| robot stutters while a key is held | raise `hold_timeout` (see the key table above) |

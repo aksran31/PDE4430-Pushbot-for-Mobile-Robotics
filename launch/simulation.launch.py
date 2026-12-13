@@ -5,9 +5,8 @@
     ros2 launch bay_pusher simulation.launch.py render_engine:=ogre2     # native Ubuntu / good GPU
     ros2 launch bay_pusher simulation.launch.py layout:=random            # objects somewhere new
 
-Then, in a second terminal:
-    ros2 run teleop_twist_keyboard teleop_twist_keyboard --ros-args -p stamped:=true
-    ros2 topic pub --once /cage_controller/commands std_msgs/msg/Float64MultiArray "{data: [0.29, 0.29, 0.40]}"
+Then, in a second terminal (keyboard: drive + web cage):
+    ros2 run bay_pusher spidey_console
 
 What starts, in order:
   1. Gazebo with the assessment_bay world (the world package also spawns the 3 objects after 5 s)
@@ -19,7 +18,8 @@ What starts, in order:
        diff_drive_controller    (/cmd_vel in, /odom out - remapped from /diff_drive_controller/...)
        cage_controller          (/cage_controller/commands in)
   5. ros_gz_bridge          - clock, LiDAR and camera from Gazebo to ROS (config/bridge.yaml)
-  6. RViz                   - robot, scan, camera image
+  6. web_cage               - runs the cage safely: /web_cage/command in, /cage_controller/commands out
+  7. RViz                   - robot, scan, camera image
 """
 import os
 
@@ -82,6 +82,10 @@ def generate_launch_description():
         parameters=[{'config_file': bridge_config, 'use_sim_time': True}],
         output='screen')
 
+    web_cage = Node(
+        package='bay_pusher', executable='web_cage',
+        parameters=[{'use_sim_time': True}], output='screen')
+
     rviz = Node(
         package='rviz2', executable='rviz2', arguments=['-d', rviz_config],
         parameters=[{'use_sim_time': True}],
@@ -97,5 +101,6 @@ def generate_launch_description():
         spawn,
         start_controllers,
         bridge,
+        web_cage,
         rviz,
     ])

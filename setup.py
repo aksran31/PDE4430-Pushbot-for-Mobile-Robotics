@@ -29,7 +29,9 @@ setup(
     license='',
     entry_points={
         'console_scripts': [
-            'bay_pusher = bay_pusher.main:main',
+            # step 3: the web cage sequencer node and the keyboard console
+            'web_cage = bay_pusher.web_cage_node:main',
+            'spidey_console = bay_pusher.spidey_console:main',
         ],
     },
 )
