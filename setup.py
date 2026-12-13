@@ -32,6 +32,10 @@ setup(
             # step 3: the web cage sequencer node and the keyboard console
             'web_cage = bay_pusher.web_cage_node:main',
             'spidey_console = bay_pusher.spidey_console:main',
+            # step 4: camera perception and the fetch autopilot
+            'object_detector = bay_pusher.object_detector:main',
+            'auto_pilot = bay_pusher.auto_pilot_node:main',
+            'scan_filter = bay_pusher.scan_filter:main',
         ],
     },
 )
