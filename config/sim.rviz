@@ -38,6 +38,12 @@ Visualization Manager:
       Topic:
         Value: /webslinger/markers
       Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Known objects (click with Publish Point)
+      Namespaces: {}
+      Topic:
+        Value: /autopilot/known_objects
+      Value: true
     - Class: rviz_default_plugins/Map
       Name: SLAM map
       Topic:
@@ -56,6 +62,13 @@ Visualization Manager:
     - Class: rviz_default_plugins/Interact
     - Class: rviz_default_plugins/MoveCamera
     - Class: rviz_default_plugins/Measure
+    - Class: rviz_default_plugins/SetGoal
+      Topic:
+        Value: /goal_pose
+    - Class: rviz_default_plugins/PublishPoint
+      Single click: true
+      Topic:
+        Value: /clicked_point
   Value: true
   Views:
     Current:
