@@ -293,7 +293,7 @@
       <origin xyz="${wing_hx} ${sign*wing_hy} ${(wing_z0 + wing_z1)/2 - wheel_r}"/>
       <axis xyz="0 0 1"/>
       <!-- left swings forward by turning clockwise (negative), right mirrors it -->
-      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="2" velocity="1.5"/>
+      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="4" velocity="1.5"/>  <!-- holds the sphere; ~13 N at the tip, well under the ~27 N that tips the robot -->
       <dynamics damping="0.5" friction="0.0"/>
     </joint>
   </xacro:macro>

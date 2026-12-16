@@ -29,7 +29,7 @@ Put this in your report and video: design changes driven by tests are evidence f
 | **v5** (tag `v5`) | **pull-in cage**, **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | Spheres sometimes rolled back out after release and were counted as delivered; a small sphere against a wall could not be caged |
 | **v6** (tag `v6`) | **check after every delivery** (camera must see it inside the bay, else go back for it), **wall approach** (object against a wall: come in along the wall), corners reported | - |
 | **v7** (tag `v7`) | **click in RViz** (drive there / deliver that object); faster where it is safe (searching, driving empty, backing out); **turning with cargo** only checks where the cage swings + **stall watchdog** (v6 froze in a corner) | The big sphere could still slide out sideways while being carried |
-| **v8** (now) | **side web wings**: two hinged flaps close round the big sphere's sides after `B`; never drops the net on an off-centre object; wider front casters (tip-over margin 6.6 → 12.5 cm); big sphere carried in two straight legs, never turned on the spot; net eased off before it lifts | see Step 4 |
+| **v8** (now) | **side web wings**: two hinged flaps close round the big sphere's sides after `B`; never drops the net on an off-centre object; wider front casters (tip-over margin 6.6 → 12.5 cm); big sphere carried in two straight legs, never turned on the spot; net eased off before it lifts; the LiDAR overrules a misjudged camera 'fell out' | see Step 4 |
 
 Stability fixes kept from the testing: cheek plates close the V/wheel pocket; front casters sit at the corners; a 4 kg
 chassis keeps the centre of mass low; the gate is limited to 10 N (it can't lift the robot); the robot creeps forward
@@ -588,6 +588,12 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   the likely cause of the earlier "rolled out of the bay".) Now `release` first moves the net ~8 cm *away* from
   the object (both boom stages out 4 cm, net still down), then lifts it. A wall in front (inside the bay) just
   stops the boom, and the net lifts from there. With the net already up, release doesn't move the boom.
+* **"It fell out while being carried" - the robot had let go itself (fixed).** With the side wings closed, the
+  camera sees only part of the big sphere. A smaller blob looks further away, so the camera reported it "on the
+  floor, 1 m+ away" while it was still caged. The robot believed it, stowed the cage and dropped it. Now, for the
+  big sphere and the cylinder, **the LiDAR has the final say**: while its cargo check says `OK` (it sees the object
+  in the V), a camera sighting can't make the robot let go. The same veto covers the after-caging check. The
+  wings are back to 4 N·m (~13 N at the tip, well under the ~27 N that would tip the robot).
 * **Slow simulation.** Gazebo ran at ~15 % of real time in WSL (software rendering of the camera and LiDAR). The
   camera now renders 10 images/s instead of 15. The autopilot doesn't need more.
 * The angles are computed, not guessed: `cage_geometry.wing_closed_dir()` finds the angle at which the wing is 8 mm
@@ -760,7 +766,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 85 passed
+python3 -m pytest test -q                     # 86 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal

@@ -210,6 +210,13 @@ def wall_lane(obj, r, wall, points, seat_x):
     return None if best is None else (best[1], best[2])
 
 
+def lidar_vetoes(target, cargo):
+    """For the big sphere / cylinder the LiDAR's cargo check ("OK" = it sees the object in the V) overrules a
+    camera sighting that says it is lying somewhere else: with the side wings closed the camera sees only part
+    of the big sphere, judges it smaller - so further away - and v8 let go of a sphere that was still caged."""
+    return target in LIDAR_SEES and cargo.startswith('OK')
+
+
 def avoid(points, ignore=None, carry_x=0.0, look=0.9, half_width=0.42, stop_gap=0.15):
     """Reactive avoidance from LiDAR points (robot frame).
 
@@ -643,7 +650,7 @@ class FetchController:
         if self.state == 'VERIFY':
             # the camera seeing it OUTSIDE the closed cage = the net closed on nothing: lift it and go again
             # (positive evidence only - not seeing it proves nothing)
-            fresh = self._rel is not None and self._rel_t >= self._t_caged
+            fresh = self._rel is not None and self._rel_t >= self._t_caged and not lidar_vetoes(self.target, cargo)
             if fresh and math.hypot(self._rel[0] - SEAT_X[self.target], self._rel[1]) > 0.35:
                 self._reaims += 1
                 if self._reaims > self.MAX_REAIMS:
@@ -880,11 +887,14 @@ class DeliverController:
         self._mark = None
         self._seen = None
         self._t = None
+        self._cargo = ''
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
         after letting go, CHECK uses it to see whether it is really in the bay."""
         self._seen = (to_map(pose, rel_xy), now)
+        if lidar_vetoes(self.target, self._cargo):
+            return          # the LiDAR still sees it in the V: the camera has misjudged a half-hidden sphere
         if self.state in ('STAGE', 'ENTER', 'REALIGN') and \
                 math.hypot(rel_xy[0] - SEAT_X[self.target], rel_xy[1]) > self.AWAY:
             if self._away_at is not None and now - self._away_at < 1.5:
@@ -902,6 +912,7 @@ class DeliverController:
             self.start = now
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
+        self._cargo = cargo
         if now - self.start > self.timeout and self.state not in ('CHECK', 'TUCK'):
             self.state, self.message = FAILED, 'timed out on the way to the bay'
             return 0.0, 0.0, None
@@ -1010,8 +1021,11 @@ class Reposition:
         self.state, self.message = 'CARRY', 'carrying it straight to the bay line'
         self.goto, self.start, self.lost = None, None, False
         self._away_at, self._sent, self._mark, self._t = None, False, None, None
+        self._cargo = ''
 
     def observe(self, pose, rel_xy, now):
+        if lidar_vetoes(self.target, self._cargo):
+            return
         if self.state == 'CARRY' and math.hypot(rel_xy[0] - SEAT_X[self.target], rel_xy[1]) > self.AWAY:
             if self._away_at is not None and now - self._away_at < 1.5:
                 self.state, self.lost = FAILED, True
@@ -1023,6 +1037,7 @@ class Reposition:
             self.start = now
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
+        self._cargo = cargo
         if now - self.start > self.timeout:
             self.state, self.message = FAILED, 'timed out carrying it to the bay line'
             return 0.0, 0.0, None

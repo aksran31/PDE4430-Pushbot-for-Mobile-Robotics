@@ -554,6 +554,21 @@ def test_big_sphere_is_never_turned_on_the_spot_while_caged(start):
     assert any('to bay line' in p for p in seen['phases'])
 
 
+def test_camera_misjudging_a_half_hidden_caged_sphere_does_not_make_it_let_go():
+    # the wings hide part of the big sphere from the camera: it looks smaller, so "further away"
+    arena = Arena(objects={'large_sphere': (0, 0)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    ctl = DeliverController('large_sphere', Bay.from_world(**BAY))
+
+    def bogus_far_sighting(a, c, t):
+        if c.state in ('STAGE', 'ENTER'):
+            c.observe(tuple(a.pose), (1.3, 0.1), t)            # "it's 1.3 m away" - but the LiDAR sees it in the V
+    run(ctl, arena, 300, event=bogus_far_sighting)
+    assert ctl.state == DONE and not ctl.lost, ctl.message
+    assert in_bay(arena.obj['large_sphere'], 0.30)
+
+
 def test_tilt_angle_from_the_imu():
     assert tilt_angle(0, 0, 0, 1) == pytest.approx(0.0)                       # upright
     assert tilt_angle(0, 0, math.sin(1.0), math.cos(1.0)) == pytest.approx(0.0, abs=1e-9)   # turned, upright
