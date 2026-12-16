@@ -42,6 +42,7 @@ class Arena:
         self.camera_range = camera_range
         self.solid = solid             # walls really stop the robot (instead of only being recorded as hits)
         self.drift = 0.0               # sideways slide of the caged object in the cage (m)
+        self.phantom = 0               # this many cage attempts "close" while the object rolls away
         self.pose = [0.0, 0.0, 0.0]
         self.obj = {k: list(v) for k, v in (objects or OBJECTS).items()}
         self.pillars = pillars
@@ -119,7 +120,14 @@ class Arena:
         if self._pending and t - self._pending[1] > 1.5:
             cmd = self._pending[0]
             self._pending = None
-            if cmd.startswith('cage'):
+            if cmd.startswith('cage') and self.phantom > 0:
+                self.phantom -= 1          # the object rolls 0.5 m ahead; the net closes on nothing
+                n = min(self.obj, key=lambda k: math.hypot(*self.rel(self.obj[k])))
+                ox, oy = self.obj[n]
+                self.obj[n] = [ox + 0.5 * c, oy + 0.5 * s]
+                self.caged = None
+                self.cage_state = 'CAGED_LARGE | done' if cmd == 'cage_large' else 'CAGED_SMALL | done'
+            elif cmd.startswith('cage'):
                 # pull-in cage: the net drops up to 15 cm beyond the seat and draws the object into the V
                 near = [n for n, p in self.obj.items() if abs(self.rel(p)[1]) < 0.15
                         and -0.03 < self.rel(p)[0] - SEAT_X[n] < 0.15]
@@ -500,6 +508,26 @@ def test_net_is_not_dropped_on_an_off_centre_object_it_re_aims_instead():
     assert seen['injected'] and 'BACKOFF' in st
     assert 'CAGE' not in st[:st.index('BACKOFF')]              # no net dropped before re-aiming
     assert ctl.state == DONE and arena.caged == 'large_sphere' and not arena.hits, ctl.message
+
+
+def test_cage_that_closed_on_nothing_is_lifted_and_tried_again():
+    arena, ctl = Arena(), FetchController('large_sphere')
+    arena.phantom = 1
+    states = []
+    run(ctl, arena, 300, event=lambda a, c, t: states.append(c.state))
+    assert 'UNCAGE' in states and ctl.state == DONE and arena.caged == 'large_sphere', ctl.message
+    assert not arena.hits
+
+
+def test_objects_already_in_the_bay_are_never_fetched():
+    bay = Bay.from_world(**BAY)
+    inside = bay.point(0.6, 0.0)
+    assert bay.contains(inside) and not bay.contains(bay.point(-0.5, 0.0))
+    arena = Arena(objects={'large_sphere': inside})
+    arena.pose = [3.0, 0.0, 0.0]                          # looking straight into the bay at it
+    mission = Mission(['large_sphere'], bay)
+    run(mission, arena, 120)
+    assert mission.delivered == [] and arena.caged is None        # it never went in after it
 
 
 def test_tilt_angle_from_the_imu():

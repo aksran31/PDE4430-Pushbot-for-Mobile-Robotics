@@ -436,6 +436,7 @@ class FetchController:
     WALL_IN  drive along the wall into the object: the V pushes it off the wall towards the middle,
              and the net now drops on the clear floor further along the wall
     CAGE     close the web cage (stand still: the net goes out past the object, drops and pulls it in)
+    VERIFY   1 s: if the camera sees it lying OUTSIDE the closed cage, UNCAGE (net up) and BACKOFF to re-aim
     BACKOFF  net BLOCKED, or the object is off-centre: reverse, then aim at it again with the camera (TURN)
              and come in again.  The net is never dropped on an object the camera sees off to one side:
              landing on its side is what tipped the robot over.
@@ -460,6 +461,7 @@ class FetchController:
         self._wall_checked, self._wall = False, None
         self.hint = hint
         self._rel, self._rel_t = None, None     # latest camera sighting (robot frame), even close up
+        self._t_caged, self._sent_release = None, False
         self._reaims = 0
 
     OFF_CENTRE = 0.08          # m: seen this far to one side close up -> do not drop the net, re-aim
@@ -468,7 +470,7 @@ class FetchController:
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target at ``rel_xy`` (robot frame)."""
         self._rel, self._rel_t = rel_xy, now
-        if self.state in ('COMMIT', 'CAGE', 'BACKOFF', 'WALL_IN', DONE, FAILED):
+        if self.state in ('COMMIT', 'CAGE', 'VERIFY', 'UNCAGE', 'BACKOFF', 'WALL_IN', DONE, FAILED):
             return
         p = to_map(pose, rel_xy)
         self.est = p if self.est is None else (0.6 * self.est[0] + 0.4 * p[0], 0.6 * self.est[1] + 0.4 * p[1])
@@ -597,7 +599,7 @@ class FetchController:
                 self._cage_sent = True
                 return p['creep'], 0.0, CAGE_CMD[self.target]
             if cage_state.startswith('CAGED'):
-                self.state, self.message = DONE, 'caged'
+                self.state, self.message, self._t_caged = 'VERIFY', 'caged: checking it is really inside', now
                 return 0.0, 0.0, None
             if cage_state.startswith('BLOCKED') or cage_state.startswith('STUCK'):
                 if self._retried:
@@ -607,6 +609,29 @@ class FetchController:
                 self._mark, self._todo = (x, y), 0.30
                 return 0.0, 0.0, None
             return p['creep'], 0.0, None
+
+        if self.state == 'VERIFY':
+            # the camera seeing it OUTSIDE the closed cage = the net closed on nothing: lift it and go again
+            # (positive evidence only - not seeing it proves nothing)
+            fresh = self._rel is not None and self._rel_t >= self._t_caged
+            if fresh and math.hypot(self._rel[0] - SEAT_X[self.target], self._rel[1]) > 0.35:
+                self._reaims += 1
+                if self._reaims > self.MAX_REAIMS:
+                    return self._fail('the cage keeps closing without it inside')
+                self.state, self.message, self._sent_release = 'UNCAGE', 'the cage closed on nothing: lifting it', False
+                return 0.0, 0.0, None
+            if now - self._t_caged > 1.0:
+                self.state, self.message = DONE, 'caged'
+            return 0.0, 0.0, None
+
+        if self.state == 'UNCAGE':
+            if not self._sent_release:
+                self._sent_release = True
+                return 0.0, 0.0, 'release'
+            if cage_state.startswith('OPEN'):
+                self.state, self.message = 'BACKOFF', 'backing off to aim again'
+                self._mark, self._todo = (x, y), 0.30
+            return 0.0, 0.0, None
 
         if self.state == 'BACKOFF':
             if math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
@@ -684,6 +709,11 @@ class Bay:
     # wall centre lines in the bay frame (along = into the bay from the opening, across = to the left)
     SIDE_Y, BACK_X, WALL_LEN = 0.55, 1.25, 1.30
     WALL_SHIFT = 0.40                    # the LiDAR may move the map's bay position by this much at most
+
+    def contains(self, p, margin=0.0):
+        """Is map point ``p`` inside the bay (past the opening, between the walls)?"""
+        along, across = self.to_bay([p])[0]
+        return margin < along < self.BACK_X and abs(across) < self.SIDE_Y
 
     def to_bay(self, p):
         """Map-frame points (N x 2 array) -> bay frame (along, across)."""
@@ -1019,6 +1049,8 @@ class Mission:
         return None
 
     def observe_object(self, name, pose, rel_xy, now):
+        if isinstance(self.current, FetchController) and self.bay.contains(to_map(pose, rel_xy)):
+            return          # already in the bay: never go fetching inside it (walls all round - it tipped there)
         if isinstance(self.current, (FetchController, DeliverController)) and name == self.current.target:
             self.current.observe(pose, rel_xy, now)
 

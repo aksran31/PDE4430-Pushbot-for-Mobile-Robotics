@@ -177,9 +177,11 @@
     </joint>
   </xacro:macro>
   <!-- Two front casters out at the corners + one rear: a wide support area, so the tall robot cannot
-       roll over sideways (with both casters on the centre line it was only ~5 cm wide at the front). -->
-  <xacro:caster name="front_left" x="0.09" y="0.12"/>
-  <xacro:caster name="front_right" x="0.09" y="-0.12"/>
+       roll over sideways.  v8: moved from (0.09, +-0.12) to (0.15, +-0.17), just behind the V arms: with the
+       boom out round the big sphere the centre of mass was only 6.6 cm from the tipping edge (it tipped over
+       twice); now 12.5 cm (checked with tools/check_stability.py). -->
+  <xacro:caster name="front_left" x="0.15" y="0.17"/>
+  <xacro:caster name="front_right" x="0.15" y="-0.17"/>
   <xacro:caster name="rear" x="-0.17" y="0"/>
 
   <!-- ===================== V cradle ("web" pocket, fixed) ===================== -->
@@ -291,7 +293,7 @@
       <origin xyz="${wing_hx} ${sign*wing_hy} ${(wing_z0 + wing_z1)/2 - wheel_r}"/>
       <axis xyz="0 0 1"/>
       <!-- left swings forward by turning clockwise (negative), right mirrors it -->
-      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="4" velocity="1.5"/>
+      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="2" velocity="1.5"/>
       <dynamics damping="0.5" friction="0.0"/>
     </joint>
   </xacro:macro>

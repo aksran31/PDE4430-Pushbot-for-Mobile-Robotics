@@ -29,7 +29,7 @@ Put this in your report and video: design changes driven by tests are evidence f
 | **v5** (tag `v5`) | **pull-in cage**, **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | Spheres sometimes rolled back out after release and were counted as delivered; a small sphere against a wall could not be caged |
 | **v6** (tag `v6`) | **check after every delivery** (camera must see it inside the bay, else go back for it), **wall approach** (object against a wall: come in along the wall), corners reported | - |
 | **v7** (tag `v7`) | **click in RViz** (drive there / deliver that object); faster where it is safe (searching, driving empty, backing out); **turning with cargo** only checks where the cage swings + **stall watchdog** (v6 froze in a corner) | The big sphere could still slide out sideways while being carried |
-| **v8** (now) | **side web wings**: two hinged flaps close round the big sphere's sides after `B`; never drops the net on an off-centre object | see Step 4 |
+| **v8** (now) | **side web wings**: two hinged flaps close round the big sphere's sides after `B`; never drops the net on an off-centre object; wider front casters (tip-over margin 6.6 → 12.5 cm) | see Step 4 |
 
 Stability fixes kept from the testing: cheek plates close the V/wheel pocket; front casters sit at the corners; a 4 kg
 chassis keeps the centre of mass low; the gate is limited to 10 N (it can't lift the robot); the robot creeps forward
@@ -560,6 +560,16 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   drops. If the object is more than 8 cm off-centre, the robot does not cage: it backs off 0.3 m and aims at it
   again (at most 3 times). After a blocked net it also re-aims with the camera, instead of driving straight back
   in blind. (Not in the along-the-wall approach, where the object starts off-centre on purpose.)
+* **It tipped over sideways again, beside the big sphere (fixed).** `tools/check_stability.py` works out the
+  centre of mass from the URDF and compares it with the wheels and casters. With the boom out round the big
+  sphere, the centre of mass was only **6.6 cm** from the tipping edge: the front casters at (0.09, ±0.12) made a
+  narrow nose. A ~14 N sideways push at sphere height was enough, and a wing closing against a wall pushes about
+  that hard. Now the front casters sit at (0.15, ±0.17), just behind the V arms: **12.5 cm**, ~27 N. The wings'
+  force is halved (2 N·m, ~7 N at the tip).
+* **No fetching inside the bay.** A sighting of an object that is already inside the bay is ignored: no
+  manoeuvring between three walls (where the second tip-over happened).
+* **Cage closed on nothing.** After caging, the robot waits 1 s. If the camera sees the object lying *outside* the
+  closed cage, it lifts the net (`UNCAGE`), backs off and re-aims. Again, only positive evidence counts.
 * The angles are computed, not guessed: `cage_geometry.wing_closed_dir()` finds the angle at which the wing is 8 mm
   from the sphere, and the tests check that the swing from folded to closed never passes through the sphere.
 
@@ -730,7 +740,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 78 passed
+python3 -m pytest test -q                     # 80 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
