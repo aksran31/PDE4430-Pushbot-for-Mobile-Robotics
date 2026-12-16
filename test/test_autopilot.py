@@ -483,6 +483,25 @@ def test_scattered_points_near_an_object_are_not_taken_for_a_wall():
     assert wall_behind(obj, 0.10, wall) is not None
 
 
+def test_net_is_not_dropped_on_an_off_centre_object_it_re_aims_instead():
+    # the tip-over: the big sphere 15 deg off to one side when the net came down
+    arena, ctl = Arena(), FetchController('large_sphere')
+    seen = {'injected': False, 'states': []}
+
+    def off_centre_glimpse(a, c, t):
+        seen['states'].append(c.state)
+        if c.state == 'COMMIT' and not seen['injected']:
+            seen['injected'] = True                           # it rolls 16 cm to the left of the robot
+            x, y, yaw = a.pose
+            ox, oy = a.obj['large_sphere']
+            a.obj['large_sphere'] = [ox - 0.16 * math.sin(yaw), oy + 0.16 * math.cos(yaw)]
+    run(ctl, arena, 300, event=off_centre_glimpse)
+    st = seen['states']
+    assert seen['injected'] and 'BACKOFF' in st
+    assert 'CAGE' not in st[:st.index('BACKOFF')]              # no net dropped before re-aiming
+    assert ctl.state == DONE and arena.caged == 'large_sphere' and not arena.hits, ctl.message
+
+
 def test_tilt_angle_from_the_imu():
     assert tilt_angle(0, 0, 0, 1) == pytest.approx(0.0)                       # upright
     assert tilt_angle(0, 0, math.sin(1.0), math.cos(1.0)) == pytest.approx(0.0, abs=1e-9)   # turned, upright

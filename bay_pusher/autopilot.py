@@ -436,7 +436,9 @@ class FetchController:
     WALL_IN  drive along the wall into the object: the V pushes it off the wall towards the middle,
              and the net now drops on the clear floor further along the wall
     CAGE     close the web cage (stand still: the net goes out past the object, drops and pulls it in)
-    BACKOFF  net BLOCKED: reverse a little, then COMMIT + CAGE once more
+    BACKOFF  net BLOCKED, or the object is off-centre: reverse, then aim at it again with the camera (TURN)
+             and come in again.  The net is never dropped on an object the camera sees off to one side:
+             landing on its side is what tipped the robot over.
     """
 
     def __init__(self, target, lookouts=(), search_turn=0.7, max_speed=0.30, min_speed=0.06, commit_dist=0.35,
@@ -457,9 +459,15 @@ class FetchController:
         self.detour = Detour()
         self._wall_checked, self._wall = False, None
         self.hint = hint
+        self._rel, self._rel_t = None, None     # latest camera sighting (robot frame), even close up
+        self._reaims = 0
+
+    OFF_CENTRE = 0.08          # m: seen this far to one side close up -> do not drop the net, re-aim
+    MAX_REAIMS = 3
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target at ``rel_xy`` (robot frame)."""
+        self._rel, self._rel_t = rel_xy, now
         if self.state in ('COMMIT', 'CAGE', 'BACKOFF', 'WALL_IN', DONE, FAILED):
             return
         p = to_map(pose, rel_xy)
@@ -555,14 +563,14 @@ class FetchController:
             qx, qy = x - self.est[0], y - self.est[1]
             t, sd = qx * D[0] + qy * D[1], qx * N[0] + qy * N[1]
             if seated_by_lidar(self.target, points) or t >= -SEAT_X[self.target] + p['push_extra']:
-                return self._start_cage('pushed it off the wall into the V: closing the web cage')
+                return self._start_cage('pushed it off the wall into the V: closing the web cage')   # off-centre on purpose
             want = math.atan2(D[1], D[0]) + self._wall['side'] * clamp(1.5 * (self._wall['offset'] - sd), -0.3, 0.3)
             return 0.08, clamp(2.0 * wrap(want - yaw), -0.4, 0.4), None
 
         if self.state == 'APPROACH':
             to_go = rng - SEAT_X[self.target]
             if seated_by_lidar(self.target, points):
-                return self._start_cage('the LiDAR sees it in the V: closing the web cage')
+                return self._start_cage('the LiDAR sees it in the V: closing the web cage', now, pose)
             if abs(bearing) > 0.35:
                 self.state, self.message = 'TURN', 'turning to face it again'
                 return 0.0, 0.0, None
@@ -581,7 +589,7 @@ class FetchController:
 
         if self.state == 'COMMIT':
             if seated_by_lidar(self.target, points) or math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
-                return self._start_cage('seated: closing the web cage')
+                return self._start_cage('seated: closing the web cage', now, pose)
             return p['commit_speed'], clamp(bearing, -0.2, 0.2), None
 
         if self.state == 'CAGE':
@@ -595,20 +603,34 @@ class FetchController:
                 if self._retried:
                     return self._fail('the net could not close twice - check the object is in the V')
                 self._retried = True
-                self.state, self.message = 'BACKOFF', 'net blocked: backing off to try again'
-                self._mark, self._todo = (x, y), 0.15
+                self.state, self.message = 'BACKOFF', 'net blocked: backing off to aim again'
+                self._mark, self._todo = (x, y), 0.30
                 return 0.0, 0.0, None
             return p['creep'], 0.0, None
 
         if self.state == 'BACKOFF':
             if math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
-                self.state, self.message = 'COMMIT', 'trying again'
-                self._mark, self._todo = (x, y), 0.15 + p['push_extra']
+                self._wall_checked = True                 # keep the plan we had (along the wall or not)
+                if self._wall is not None:
+                    self._lineup = GoTo(self._lineup.goal, heading=self._lineup.heading, max_speed=0.2)
+                    self.state, self.message = 'WALL_LINEUP', 'lining up along the wall again'
+                else:
+                    self.state, self.message = 'TURN', 'aiming at it again'
                 return 0.0, 0.0, None
             return -p['min_speed'], 0.0, None
         return 0.0, 0.0, None
 
-    def _start_cage(self, why):
+    def _start_cage(self, why, now=None, pose=None):
+        # last look before dropping the net: if the camera sees it off to one side, back off and re-aim instead
+        fresh = self._rel is not None and now is not None and now - self._rel_t < 0.5
+        if fresh and abs(self._rel[1]) > self.OFF_CENTRE and self._rel[0] < 1.2:
+            self._reaims += 1
+            if self._reaims > self.MAX_REAIMS:
+                return self._fail('it keeps ending up off to one side of the V - not dropping the net on it')
+            self.state = 'BACKOFF'
+            self.message = f'it is {100 * abs(self._rel[1]):.0f} cm off-centre: backing off to aim again'
+            self._mark, self._todo = (pose[0], pose[1]), 0.30
+            return 0.0, 0.0, None
         self.state, self.message, self._cage_sent = 'CAGE', why, False
         return 0.0, 0.0, None
 

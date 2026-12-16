@@ -28,7 +28,8 @@ Put this in your report and video: design changes driven by tests are evidence f
 | **v4** (tag `v4`) | v3, plus SLAM pose, anchored bay, LiDAR seat check, cargo check with re-fetch, look-out search, home / bay commands, faster | Still tipped once (net pressing on a cylinder); the bay was still sometimes missed |
 | **v5** (tag `v5`) | **pull-in cage**, **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | Spheres sometimes rolled back out after release and were counted as delivered; a small sphere against a wall could not be caged |
 | **v6** (tag `v6`) | **check after every delivery** (camera must see it inside the bay, else go back for it), **wall approach** (object against a wall: come in along the wall), corners reported | - |
-| **v7** (now) | **click in RViz** (drive there / deliver that object); faster where it is safe (searching, driving empty, backing out); **turning with cargo** only checks where the cage swings + **stall watchdog** (v6 froze in a corner) | see Step 4 |
+| **v7** (tag `v7`) | **click in RViz** (drive there / deliver that object); faster where it is safe (searching, driving empty, backing out); **turning with cargo** only checks where the cage swings + **stall watchdog** (v6 froze in a corner) | The big sphere could still slide out sideways while being carried |
+| **v8** (now) | **side web wings**: two hinged flaps close round the big sphere's sides after `B`; never drops the net on an off-centre object | see Step 4 |
 
 Stability fixes kept from the testing: cheek plates close the V/wheel pocket; front casters sit at the corners; a 4 kg
 chassis keeps the centre of mass low; the gate is limited to 10 N (it can't lift the robot); the robot creeps forward
@@ -535,6 +536,33 @@ robot do it:
  spidey_console ──/autopilot/command (fetch_large | fetch_small | fetch_cylinder | cancel)──►  /cmd_vel, /web_cage/command
 ```
 
+**What changed in v8: side web wings (big sphere)**
+
+The net holds the big sphere at the front and the cradle at the back, but its **widest point is half-way between
+them**, where nothing touched it. On a turn it could slide sideways and roll out between the cradle lip and the
+net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle lips:
+
+| | |
+|---|---|
+| folded (spawn, small objects) | back along the robot's sides: footprint 0.429 × 0.464 m, still fits the 0.5 m pad |
+| closed (after `B`) | swing forward round the sphere, 8 mm from it: a sideways slide of more than ~1 cm is stopped |
+| release | open part-way (50°): 3 cm clear of the sphere, tips still 4.6 cm inside the bay walls, and behind the sphere's widest point, so backing out cannot drag it |
+| height | 0.18–0.34 m: covers the sphere's equator (0.30), stays below the LiDAR's scan plane (0.37) |
+
+* `web_cage` runs them (class `WebCage` in `cage_sequencer.py`) through a new `wing_controller`
+  (`/wing_controller/commands`, two angles). `B` → cage → **close wings** → only then `CAGED_LARGE | done, side
+  wings closed`, so the autopilot never drives off before the sphere is held. `R` → wings open part-way → net up.
+  `T` → wings fold → boom in. `C` (small sphere / cylinder) leaves them folded.
+* A wing blocked by a wall gives up after 3.5 s and the cage carries on (the state says so). The net is what cages
+  the sphere; the wings only stop it sliding.
+* **Tip-over beside the big sphere (fixed).** The camera showed the sphere 15° off to one side when the net came
+  down: the net landed on its side and rolled the robot over. Now the camera takes a last look just before the net
+  drops. If the object is more than 8 cm off-centre, the robot does not cage: it backs off 0.3 m and aims at it
+  again (at most 3 times). After a blocked net it also re-aims with the camera, instead of driving straight back
+  in blind. (Not in the along-the-wall approach, where the object starts off-centre on purpose.)
+* The angles are computed, not guessed: `cage_geometry.wing_closed_dir()` finds the angle at which the wing is 8 mm
+  from the sphere, and the tests check that the swing from folded to closed never passes through the sphere.
+
 **What changed in v7: speed, corners, slipping, and clicking in RViz**
 
 * **Faster where it is safe.** Searching turns at 0.7 rad/s (was 0.5). Driving with an empty cage: up to
@@ -702,7 +730,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 72 passed
+python3 -m pytest test -q                     # 78 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
@@ -791,7 +819,8 @@ landed, so the history shows how the design evolved:
 | `v1-tall-webslinger` | the first tall robot (branch `backup/tall-webslinger`) |
 | `v5` | pull-in cage, LiDAR bay detection, tilt guard |
 | `v6` | delivery check, wall approach |
-| `v7` | corner fix, faster when empty, click in RViz |
+| `v7` | corner fix, safe cargo check, click in RViz |
+| `v8` | side web wings for the big sphere |
 
 The Lite / web-net / v4 stages in between are described in the design history table above.
 

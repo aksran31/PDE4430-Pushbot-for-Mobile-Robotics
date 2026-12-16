@@ -88,6 +88,7 @@ def load(path):
         lim = j.find('limit')
         joints.append(dict(name=j.get('name'), type=j.get('type'), parent=j.find('parent').get('link'),
                            upper=float(lim.get('upper')) if lim is not None and lim.get('upper') else None,
+                           lower=float(lim.get('lower')) if lim is not None and lim.get('lower') else None,
                            child=j.find('child').get('link'), origin=parse_origin(j),
                            axis=[float(v) for v in ax.get('xyz').split()] if ax is not None else [1, 0, 0]))
     return links, joints
@@ -165,19 +166,29 @@ def cage_pose(obj, links, joints, clearance=0.012, plate_t=0.012):
     hold_z = 0.30 if obj == 'large_sphere' else 0.16          # big sphere's equator / across both small ones
     x0, z0 = net_centre(links, joints, {})
     reach = seat_x(r) + r + clearance + plate_t / 2 - x0
-    return {'boom_1_joint': reach / 2, 'boom_2_joint': reach / 2, 'gate_joint': z0 - hold_z}
+    q = {'boom_1_joint': reach / 2, 'boom_2_joint': reach / 2, 'gate_joint': z0 - hold_z}
+    if obj == 'large_sphere':                                  # side web wings closed round it (v8)
+        try:
+            import os
+            import sys
+            sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+            from bay_pusher.cage_geometry import wing_joints
+            q['wing_left_joint'], q['wing_right_joint'] = wing_joints('closed')
+        except ImportError:
+            pass
+    return q
 
 
-def net_gap(obj, links, joints, q):
-    """Smallest distance between the object (seated in the V) and any net plate (< 0 = overlap)."""
+def net_gap(obj, links, joints, q, link_names=('gate_link',)):
+    """Smallest distance between the object (seated in the V) and the plates of ``link_names`` (< 0 = overlap)."""
     kind, r, h = OBJECTS[obj]
     c = np.array([seat_x(r), 0.0, r if kind == 'sphere' else h / 2])
     poses = link_poses(joints, q)
     best = 9.0
-    for kind_, T_local, geom in links['gate_link']:
+    for name, (kind_, T_local, geom) in [(n, g) for n in link_names if n in links for g in links[n]]:
         if kind_ != 'collision':
             continue
-        T = poses['gate_link'] @ T_local
+        T = poses[name] @ T_local
         W = (T[:3, :3] @ dense_points(geom, 11).T).T + T[:3, 3]
         if kind == 'sphere':
             d = np.linalg.norm(W - c, axis=1) - r
@@ -259,7 +270,7 @@ def main():
     print(f'  margin to the 0.5 m pad edges: front {PAD / 2 - x1:.3f}  back {x0 + PAD / 2:.3f}  '
           f'left {PAD / 2 - y1:.3f}  right {y0 + PAD / 2:.3f}   -> {"PASS" if fits else "FAIL"}')
 
-    limits = {j['name']: j['upper'] for j in joints if j.get('upper') is not None}
+    limits = {j['name']: (j.get('lower') or 0.0, j['upper']) for j in joints if j.get('upper') is not None}
     print('\nCAGE poses (net raised must clear the object, net lowered must sit round it without touching):')
     for obj in OBJECTS:
         q = cage_pose(obj, links, joints)
@@ -267,8 +278,12 @@ def main():
         g_dn = net_gap(obj, links, joints, q)
         g_up = net_gap(obj, links, joints, q_up)
         ex = extents(robot_shapes(links, joints, q))
-        within = all(0.0 <= v <= limits.get(n, 9) for n, v in q.items())
+        within = all(limits.get(n, (-9, 9))[0] - 1e-9 <= v <= limits.get(n, (-9, 9))[1] + 1e-9 for n, v in q.items())
         good = g_up > 0.02 and 0.0 < g_dn < 0.03 and within
+        if 'wing_left_joint' in q:                              # side web wings: round it, not touching
+            g_w = net_gap(obj, links, joints, q, ('wing_left_link', 'wing_right_link'))
+            good &= 0.0 < g_w < 0.02
+            print(f'  {"":13s} side web wings closed: gap {g_w:+.3f}')
         ok &= good
         print(f'  {obj:13s} seat x {seat_x(OBJECTS[obj][1]):.3f}  boom reach {q["boom_1_joint"] * 2:.3f}  '
               f'gate drop {q["gate_joint"]:.3f}  | gap raised {g_up:+.3f}  lowered {g_dn:+.3f}  '

@@ -24,6 +24,10 @@ controller_manager:
     cage_controller:
       type: position_controllers/JointGroupPositionController
 
+    # The side web wings (big sphere only): [wing_left_joint, wing_right_joint] angles (rad)
+    wing_controller:
+      type: position_controllers/JointGroupPositionController
+
 
 diff_drive_controller:
   ros__parameters:
@@ -67,4 +71,11 @@ cage_controller:
       - boom_1_joint
       - boom_2_joint
       - gate_joint
+    interface_name: position
+
+wing_controller:
+  ros__parameters:
+    joints:
+      - wing_left_joint
+      - wing_right_joint
     interface_name: position

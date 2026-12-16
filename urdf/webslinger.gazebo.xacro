@@ -54,6 +54,9 @@
     <xacro:cage_joint name="boom_1_joint" lower="0.0" upper="${boom_stroke}"/>
     <xacro:cage_joint name="boom_2_joint" lower="0.0" upper="${boom_stroke}"/>
     <xacro:cage_joint name="gate_joint" lower="0.0" upper="${gate_drop_max}"/>
+    <!-- side web wings (wing_controller): spawn folded (0) -->
+    <xacro:cage_joint name="wing_left_joint" lower="${-wing_qmax}" upper="0.0"/>
+    <xacro:cage_joint name="wing_right_joint" lower="0.0" upper="${wing_qmax}"/>
   </ros2_control>
 
   <!-- ===================== 2. controller_manager inside Gazebo ===================== -->
@@ -74,6 +77,8 @@
        instead of being dragged sideways by friction (matters most for the cylinder). -->
   <gazebo reference="cradle_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
   <gazebo reference="gate_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <gazebo reference="wing_left_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <gazebo reference="wing_right_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
 
   <!-- ===================== 4. Sensors ===================== -->
   <!-- 2-D LiDAR: 720 rays (0.5 deg), scan plane at 0.37 m.  Sees the bay walls (0.5 m high),

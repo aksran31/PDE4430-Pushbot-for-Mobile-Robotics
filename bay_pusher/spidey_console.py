@@ -34,7 +34,7 @@ HELP = """\
    space      stop now   + / -      gear
  WEB CAGE
    C  cage small sphere / cylinder
-   B  cage BIG sphere
+   B  cage BIG sphere (+ side web wings)
       (net goes out, drops, pulls it in)
    R  release (net up)     T  tuck (boom in)
  AUTOPILOT (find, cage, deliver to the bay)

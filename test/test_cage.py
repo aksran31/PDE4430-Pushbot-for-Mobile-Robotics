@@ -7,7 +7,7 @@ import pytest
 
 from bay_pusher import cage_geometry as geo
 from bay_pusher.cage_sequencer import (BLOCKED, CAGED_LARGE, CAGED_SMALL, MOVING, OPEN, STOWED, STUCK,
-                                       CageSequencer)
+                                       CageSequencer, WebCage)
 from bay_pusher.console_keys import DriveKeys
 
 
@@ -243,3 +243,79 @@ def test_go_keys_and_turn_limit_while_carrying():
     assert k.press('5', 0) == 'auto:go_bay' and k.press('0', 0) == 'auto:go_home'
     k.press('d', 0)
     assert abs(k.twist(0, turn_limit=0.45)[1]) <= 0.45 < abs(k.twist(0)[1])
+
+
+# ---------------------------------------------------------------- side web wings
+def test_wings_close_round_the_big_sphere_without_touching_it():
+    d = geo.wing_closed_dir()
+    assert 0.004 < geo.wing_gap(d) < 0.015                 # holds it at the sides, does not squeeze
+    # the swing from folded to closed never passes through the sphere
+    assert min(geo.wing_gap(a / 10) for a in range(int(d * 10) + 1, 1801)) > 0.004
+    # a sideways slide of more than ~1.5 cm is stopped by the wing
+    tip = geo.wing_tip(d)
+    centre = (geo.seat_x(geo.LARGE_RADIUS), 0.015)
+    assert geo._seg_point(geo.WING_HINGE, tip, centre) - geo.LARGE_RADIUS - geo.WING_T / 2 < 0
+
+
+def test_wings_folded_fit_the_footprint_and_open_wings_fit_the_bay():
+    tip = geo.wing_tip(180.0)
+    assert -0.25 < tip[0] and geo.WING_HINGE[1] + geo.WING_T / 2 < 0.25
+    r = geo.wing_tip(geo.WING_RELEASE_DIR)
+    assert r[1] + geo.WING_T / 2 < 0.50 - 0.03              # inside the bay walls (inner face 0.5 m)
+    assert geo.wing_gap(geo.WING_RELEASE_DIR) > 0.02          # clear of the sphere
+    assert r[0] < geo.seat_x(geo.LARGE_RADIUS)                 # tip behind its widest point: backing out can't drag it
+    assert geo.WING_Z[0] < 0.30 < geo.WING_Z[1] < 0.37         # covers the equator, below the LiDAR plane
+
+
+class FakeWings:
+    def __init__(self, speed=1.5, stop_at=None):
+        self.pos, self.speed, self.stop_at = [0.0, 0.0], speed, stop_at
+
+    def step(self, target, dt):
+        for i, t in enumerate(target):
+            self.pos[i] += max(-self.speed * dt, min(self.speed * dt, t - self.pos[i]))
+            if self.stop_at is not None and abs(self.pos[i]) > self.stop_at:      # a wall
+                self.pos[i] = self.stop_at * (1 if self.pos[i] > 0 else -1)
+
+
+def run_web(cage, joints, wings, action, seconds=15.0, dt=0.05, t0=0.0):
+    t = t0
+    cage.update(tuple(joints.pos), tuple(wings.pos), t)
+    ok, _ = cage.request(action, tuple(joints.pos), tuple(wings.pos), t)
+    assert ok
+    states = []
+    while t < t0 + seconds:
+        target, wt = cage.update(tuple(joints.pos), tuple(wings.pos), t)
+        if not states or states[-1] != cage.state:
+            states.append(cage.state)
+        joints.step(target, dt)
+        wings.step(wt, dt)
+        t += dt
+    return states, t
+
+
+def test_big_sphere_caged_then_wings_closed_then_released_then_folded():
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings()
+    states, t = run_web(cage, joints, wings, 'cage_large')
+    caged_at = next(i for i, s in enumerate(states) if s.startswith(CAGED_LARGE))
+    assert any('closing the side wings' in s for s in states[:caged_at])      # CAGED only after the wings
+    assert states[-1].startswith(CAGED_LARGE) and 'side wings closed' in states[-1]
+    assert wings.pos == pytest.approx(list(geo.wing_joints('closed')), abs=0.05)
+    states, t = run_web(cage, joints, wings, 'release', t0=t)
+    assert 'opening the side wings' in states[0] and states[-1].startswith(OPEN)
+    assert wings.pos == pytest.approx(list(geo.wing_joints('release')), abs=0.05)
+    states, t = run_web(cage, joints, wings, 'stow', t0=t)
+    assert states[-1].startswith(STOWED) and wings.pos == pytest.approx([0.0, 0.0], abs=0.05)
+
+
+def test_small_objects_leave_the_wings_folded():
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings()
+    states, _ = run_web(cage, joints, wings, 'cage_small')
+    assert states[-1].startswith(CAGED_SMALL) and wings.pos == [0.0, 0.0]
+    assert not any('wings' in s for s in states)
+
+
+def test_a_blocked_wing_does_not_stop_the_cage():
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings(stop_at=1.2)      # a wall half-way through the swing
+    states, _ = run_web(cage, joints, wings, 'cage_large')
+    assert states[-1].startswith(CAGED_LARGE) and 'blocked' in states[-1]

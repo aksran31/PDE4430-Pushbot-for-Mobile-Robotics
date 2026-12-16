@@ -247,6 +247,57 @@
     <origin xyz="0 0 0"/>
   </joint>
 
+  <!-- ===================== side "web wings" (big sphere only) ===================== -->
+  <!-- Two flat flaps hinged just outside the cradle lips.  Joint 0 = folded back along the robot's side (inside
+       the 0.5 m footprint).  After the big sphere is caged they swing forward round its sides (its widest point
+       is half-way between the cradle and the net, where nothing else holds it).  Height 0.18-0.34 m: they cover
+       the sphere's equator (0.30) and stay below the LiDAR's scan plane (0.37).  Black: the camera can see them.
+       Angles come from cage_geometry.wing_joints(); web_cage drives them through wing_controller. -->
+  <xacro:property name="wing_hx" value="0.215"/>
+  <xacro:property name="wing_hy" value="0.224"/>
+  <xacro:property name="wing_len" value="0.3"/>
+  <xacro:property name="wing_t" value="0.012"/>
+  <xacro:property name="wing_z0" value="0.18"/>
+  <xacro:property name="wing_z1" value="0.34"/>
+  <xacro:property name="wing_qmax" value="2.741"/>
+  <xacro:macro name="web_wing" params="side sign">
+    <link name="wing_${side}_link">
+      <visual>
+        <origin xyz="${-wing_len/2} 0 0"/>
+        <geometry><box size="${wing_len} ${wing_t} ${wing_z1 - wing_z0}"/></geometry>
+        <material name="suit_black"/>
+      </visual>
+      <visual>  <!-- white web strands -->
+        <origin xyz="${-wing_len/2} 0 0"/>
+        <geometry><box size="${wing_len} ${wing_t + 0.004} 0.008"/></geometry>
+        <material name="web_white"/>
+      </visual>
+      <visual>
+        <origin xyz="${-wing_len/2} 0 0"/>
+        <geometry><box size="0.008 ${wing_t + 0.004} ${wing_z1 - wing_z0}"/></geometry>
+        <material name="web_white"/>
+      </visual>
+      <collision>
+        <origin xyz="${-wing_len/2} 0 0"/>
+        <geometry><box size="${wing_len} ${wing_t} ${wing_z1 - wing_z0}"/></geometry>
+      </collision>
+      <xacro:inertial_box mass="0.1" x="${wing_len}" y="${wing_t}" z="${wing_z1 - wing_z0}">
+        <origin xyz="${-wing_len/2} 0 0"/>
+      </xacro:inertial_box>
+    </link>
+    <joint name="wing_${side}_joint" type="revolute">
+      <parent link="cradle_link"/>
+      <child link="wing_${side}_link"/>
+      <origin xyz="${wing_hx} ${sign*wing_hy} ${(wing_z0 + wing_z1)/2 - wheel_r}"/>
+      <axis xyz="0 0 1"/>
+      <!-- left swings forward by turning clockwise (negative), right mirrors it -->
+      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="4" velocity="1.5"/>
+      <dynamics damping="0.5" friction="0.0"/>
+    </joint>
+  </xacro:macro>
+  <xacro:web_wing side="left" sign="1"/>
+  <xacro:web_wing side="right" sign="-1"/>
+
   <!-- ===================== Mast (red, behind the camera) + boom rail ===================== -->
   <link name="mast_link">
     <visual>

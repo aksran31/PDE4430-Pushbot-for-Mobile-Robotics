@@ -19,6 +19,7 @@ What starts, in order:
        joint_state_broadcaster  (/joint_states)
        diff_drive_controller    (/cmd_vel in, /odom out - remapped from /diff_drive_controller/...)
        cage_controller          (/cage_controller/commands in)
+       wing_controller          (/wing_controller/commands in: the side web wings)
   5. ros_gz_bridge          - clock, LiDAR and camera from Gazebo to ROS (config/bridge.yaml)
   6. web_cage               - runs the cage safely: /web_cage/command in, /cage_controller/commands out
   7. object_detector        - camera -> where the objects and the yellow strip are (/webslinger/...)
@@ -80,6 +81,7 @@ def generate_launch_description():
         spawner('diff_drive_controller', '--controller-ros-args',
                 '-r /diff_drive_controller/cmd_vel:=/cmd_vel -r /diff_drive_controller/odom:=/odom'),
         spawner('cage_controller'),
+        spawner('wing_controller'),
     ]
     # Controllers can only start once the robot (and so the controller_manager inside Gazebo) exists
     start_controllers = RegisterEventHandler(OnProcessExit(target_action=spawn, on_exit=controllers))

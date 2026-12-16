@@ -112,3 +112,58 @@ def net_gap_to_object(kind: str) -> float:
 
 
 STOWED = (0.0, 0.0, 0.0)     # spawn pose: everything inside the 0.5 m footprint
+
+
+# ===================================================================== side "web wings" (big sphere only)
+# Two flat flaps hinged just outside the cradle lips.  Folded back along the robot's sides at spawn (inside the
+# 0.5 m footprint); after the big sphere is caged they swing forward round its sides, which is where the net
+# and the cradle do not reach (its widest point sits half-way between them).  They hang below the LiDAR's
+# scan plane (0.37 m) and cover the sphere's equator (0.30 m).
+WING_HINGE = (0.215, 0.224)   # hinge (x, |y|) - just outside the cradle lip
+WING_LEN = 0.30
+WING_T = 0.012
+WING_Z = (0.18, 0.34)         # bottom / top above the ground
+WING_CLEARANCE = 0.008        # gap to the big sphere when closed: holds it, does not squeeze it
+WING_RELEASE_DIR = 50.0       # deg: opened for release - clear of the sphere, still inside the bay walls
+
+
+def _seg_point(a, b, p):
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    t = max(0.0, min(1.0, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy)))
+    return math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1])
+
+
+def wing_tip(direction_deg: float) -> tuple:
+    """Tip of the LEFT wing when it points ``direction_deg`` (0 = straight ahead, 180 = folded back)."""
+    a = math.radians(direction_deg)
+    return WING_HINGE[0] + WING_LEN * math.cos(a), WING_HINGE[1] + WING_LEN * math.sin(a)
+
+
+def wing_gap(direction_deg: float) -> float:
+    """Gap (m) between the left wing's inner face and the caged big sphere (< 0 = they would overlap)."""
+    centre = (seat_x(LARGE_RADIUS), 0.0)
+    return _seg_point(WING_HINGE, wing_tip(direction_deg), centre) - LARGE_RADIUS - WING_T / 2.0
+
+
+def wing_closed_dir() -> float:
+    """Direction (deg) at which the wing closes to WING_CLEARANCE from the big sphere (found by bisection:
+    the gap shrinks as the wing swings in from the side)."""
+    lo, hi = 0.0, 90.0                  # lo: overlapping, hi: wide open
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if wing_gap(mid) < WING_CLEARANCE:
+            lo = mid
+        else:
+            hi = mid
+    return hi
+
+
+WING_DIRS = {'stowed': 180.0, 'release': WING_RELEASE_DIR}
+
+
+def wing_joints(pose: str) -> tuple:
+    """(left, right) joint angles (rad) for 'stowed', 'closed' or 'release'.  Joint 0 = folded back; the left
+    wing turns clockwise (negative) to swing forward, the right one mirrors it."""
+    d = wing_closed_dir() if pose == 'closed' else WING_DIRS[pose]
+    q = math.radians(d - 180.0)
+    return q, -q
