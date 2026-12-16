@@ -27,6 +27,7 @@ ACTIONS = ('cage_small', 'cage_large', 'release', 'stow')
 
 # names used in /web_cage/state
 STOWED, OPEN, CAGED_SMALL, CAGED_LARGE = 'STOWED', 'OPEN', 'CAGED_SMALL', 'CAGED_LARGE'
+LOOSEN = 0.04            # each boom stage moves out this much before the net lifts (net 8 cm off the object)
 MOVING, BLOCKED, STUCK, UNKNOWN = 'MOVING', 'BLOCKED', 'STUCK', 'UNKNOWN'
 
 
@@ -69,7 +70,14 @@ class CageSequencer:
                      ((b1c, b2c, drop), 'pulling in')]
             final = CAGED_SMALL if kind == 'small' else CAGED_LARGE
         elif action == 'release':
-            steps, final = [(up_here, 'raising net')], OPEN
+            if _gate > 0.1:
+                # net down round an object: first move it a few cm AWAY from the object, so the pull-in squeeze
+                # is let off, THEN lift it.  (Lifting it while squeezed flicked the big sphere away - video, v8.)
+                loose = (min(b1 + LOOSEN, geo.BOOM_STROKE), min(b2 + LOOSEN, geo.BOOM_STROKE), _gate)
+                steps = [(loose, 'loosening the net'), (lambda p: (p[0], p[1], 0.0), 'raising net')]
+            else:
+                steps = [(up_here, 'raising net')]
+            final = OPEN
         else:   # stow
             steps, final = [(up_here, 'raising net'), (geo.STOWED, 'retracting boom')], STOWED
 
@@ -119,6 +127,11 @@ class CageSequencer:
 
         if stalled and label == 'extending boom' and pos[0] + pos[1] >= self._cage_reach + 0.03:
             # a wall stops the boom, but it is already past the cage pose: drop the net here
+            self._steps[0] = (tuple(pos), label)
+            return self.update(pos, now)
+
+        if stalled and label == 'loosening the net':
+            # something in front (the bay's back wall): far enough - lift the net from here
             self._steps[0] = (tuple(pos), label)
             return self.update(pos, now)
 

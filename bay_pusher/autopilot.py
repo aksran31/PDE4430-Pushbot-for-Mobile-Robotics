@@ -1009,7 +1009,7 @@ class Reposition:
         self.carry_x = geo.net_x('large')
         self.state, self.message = 'CARRY', 'carrying it straight to the bay line'
         self.goto, self.start, self.lost = None, None, False
-        self._away_at, self._sent, self._mark = None, False, None
+        self._away_at, self._sent, self._mark, self._t = None, False, None, None
 
     def observe(self, pose, rel_xy, now):
         if self.state == 'CARRY' and math.hypot(rel_xy[0] - SEAT_X[self.target], rel_xy[1]) > self.AWAY:
@@ -1043,9 +1043,12 @@ class Reposition:
                 self._sent = True
                 return 0.0, 0.0, 'release'
             if cage_state.startswith('OPEN'):
-                self.state, self.message, self._mark = 'BACK', 'backing off', (x, y)
+                self.state, self.message, self._mark, self._t = 'BACK', 'letting it settle', (x, y), now
             return 0.0, 0.0, None
         if self.state == 'BACK':
+            if now - self._t < 1.0:                       # let it settle before moving away
+                return 0.0, 0.0, None
+            self.message = 'backing off'
             if math.hypot(x - self._mark[0], y - self._mark[1]) >= 0.5:
                 self.state, self.message = DONE, 'it is on the bay line'
                 return 0.0, 0.0, None

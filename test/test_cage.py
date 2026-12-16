@@ -119,13 +119,32 @@ def test_wall_before_the_cage_pose_is_reported():
     assert seq.state == STUCK
 
 
-def test_release_only_lifts_the_net():
+def test_release_first_loosens_the_net_then_lifts_it():
+    # lifting a net that is squeezing the big sphere into the V flicked it away (video): ease it off first
+    from bay_pusher.cage_sequencer import LOOSEN
     seq, cage = CageSequencer(), FakeCage()
     run(seq, cage, 'cage_large')
-    boom_before = cage.pos[:2]
+    boom_before, drop = list(cage.pos[:2]), cage.pos[2]
+    targets = run(seq, cage, 'release')
+    assert seq.state == OPEN and cage.pos[2] == pytest.approx(0.0, abs=0.01)
+    first = targets[0]
+    assert first[2] == pytest.approx(drop) and first[0] == pytest.approx(boom_before[0] + LOOSEN)   # net still down
+    assert cage.pos[0] == pytest.approx(boom_before[0] + LOOSEN, abs=0.01)                          # then lifted
+
+
+def test_release_with_a_wall_in_front_still_lifts_the_net():
+    seq, cage = CageSequencer(), FakeCage()
+    run(seq, cage, 'cage_large')
+    cage.boom_max = cage.pos[0]                       # the bay's back wall: the boom can't move out at all
     run(seq, cage, 'release')
-    assert seq.state == OPEN
-    assert cage.pos[2] == pytest.approx(0.0, abs=0.01) and cage.pos[:2] == boom_before
+    assert seq.state == OPEN and cage.pos[2] == pytest.approx(0.0, abs=0.01)
+
+
+def test_release_when_the_net_is_already_up_does_not_move_the_boom():
+    seq, cage = CageSequencer(), FakeCage()
+    run(seq, cage, 'stow')
+    run(seq, cage, 'release')
+    assert seq.state == OPEN and cage.pos == [0.0, 0.0, 0.0]
 
 
 def test_stow_returns_to_the_spawn_pose():
