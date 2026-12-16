@@ -132,7 +132,7 @@
       <gz_frame_id>camera_optical_link</gz_frame_id>
       <topic>camera/image</topic>
       <camera_info_topic>camera/camera_info</camera_info_topic>
-      <update_rate>15</update_rate>
+      <update_rate>10</update_rate>   <!-- v8: was 15; rendering is slow under WSL, the autopilot needs no more -->
       <always_on>true</always_on>
       <visualize>false</visualize>
       <camera>
