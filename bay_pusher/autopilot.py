@@ -31,6 +31,7 @@ SEAT_X = {'large_sphere': geo.seat_x(geo.LARGE_RADIUS), 'small_sphere': geo.seat
 RADIUS = {'large_sphere': geo.LARGE_RADIUS, 'small_sphere': geo.SMALL_RADIUS, 'cylinder': geo.SMALL_RADIUS}
 CAGE_CMD = {'large_sphere': 'cage_large', 'small_sphere': 'cage_small', 'cylinder': 'cage_small'}
 LIDAR_SEES = ('large_sphere', 'cylinder')     # tall enough to cut the LiDAR's scan plane (0.37 m)
+LIDAR_X = -0.08                                   # LiDAR position on the robot (x, robot frame)
 SLICE_R = {'large_sphere': 0.29, 'cylinder': 0.10}   # their radius in the scan plane
 
 DONE, FAILED = 'DONE', 'FAILED'
@@ -69,7 +70,7 @@ def tilt_angle(qx, qy, qz, qw):
     return math.acos(clamp(up_z, -1.0, 1.0))
 
 
-TILT_LIMIT = math.radians(12)                     # past this the robot is starting to tip: stop
+TILT_LIMIT = math.radians(15)                     # past this (for 0.5 s) the robot is tipping: stop
 
 
 def world_to_map(start_pose_world, p):
@@ -100,6 +101,113 @@ def cargo_present(target, points, camera_sees=()):
     if target in LIDAR_SEES and lidar_near_seat(target, points, band=0.10) >= 3:
         return True
     return target in camera_sees
+
+
+# ===================================================================== clicks in RViz
+def pick_clicked_object(click, known, max_dist=0.5):
+    """Which remembered object did the user click on?  ``known`` = {name: (x, y)} (same frame as ``click``).
+    Returns the nearest name within ``max_dist`` of the click, or None (= a click on the floor)."""
+    best = None
+    for name, p in known.items():
+        d = math.hypot(click[0] - p[0], click[1] - p[1])
+        if d <= max_dist and (best is None or d < best[0]):
+            best = (d, name)
+    return None if best is None else best[1]
+
+
+def standoff(pose, target, dist):
+    """A point ``dist`` short of ``target`` on the line from the robot (somewhere to look at it from)."""
+    dx, dy = target[0] - pose[0], target[1] - pose[1]
+    d = math.hypot(dx, dy)
+    if d <= dist:
+        return pose[0], pose[1]
+    k = (d - dist) / d
+    return pose[0] + dx * k, pose[1] + dy * k
+
+
+# ===================================================================== objects against a wall
+WALL_GAP = 0.20      # less floor than this behind the object (along the approach): no room to drop the net
+WALL_CLEAR = 0.27    # robot centre at least this far from the wall when it drives along it
+LINEUP_BACK = 0.80   # line up this far before the object
+
+
+def wall_behind(obj, r, points):
+    """Is there a wall (or pillar) just beyond the object, where the net has to land?
+
+    ``obj`` is the object's centre in the robot frame, ``r`` its radius.  LiDAR points on the far side of the
+    object, within 0.4 m of its surface (for the big sphere that still reaches past the shadow it casts) must lie
+    on a straight line to count as a wall; points spread out both ways mean a corner.  Returns None if there is enough floor, else a dict in the ROBOT frame:
+    m (a point on the wall), d (wall direction), n (normal from the wall towards the object),
+    w (object centre -> wall distance), gap (floor between object and wall along the approach).
+    """
+    ox, oy = obj
+    rng = math.hypot(ox, oy)
+    if rng < 1e-6:
+        return None
+    u = (ox / rng, oy / rng)
+    pts = []
+    for px, py in points or ():
+        qx, qy = px - ox, py - oy
+        dist = math.hypot(qx, qy)
+        # only what is right behind the object counts: beyond its far side, within 0.4 m of its surface
+        if qx * u[0] + qy * u[1] > 0.0 and r + 0.03 < dist < r + 0.40:
+            pts.append((px, py))
+    if len(pts) < 5:
+        return None
+    arr = np.asarray(pts)
+    m = arr.mean(axis=0)
+    vals, vecs = np.linalg.eigh(np.cov((arr - m).T))
+    minor = math.sqrt(max(vals[0], 0.0))
+    d = vecs[:, 1]                                        # direction of most spread = along the wall
+    along = (arr - m) @ d
+    if minor > 0.06:
+        return dict(corner=True)                          # spread out both ways: two walls meeting
+    if minor > 0.025 or along.max() - along.min() < 0.25:
+        return None                                       # not a straight wall (a pillar, scattered points)
+    n = np.array([-d[1], d[0]])
+    if np.dot(np.array(obj) - m, n) < 0:
+        n = -n
+    w = float(np.dot(np.array(obj) - m, n))
+    facing = -(u[0] * n[0] + u[1] * n[1])                 # 1 = we drive straight at the wall
+    if facing < 0.2:
+        return None
+    gap = w / facing - r
+    if gap >= WALL_GAP:
+        return None
+    return dict(m=(float(m[0]), float(m[1])), d=(float(d[0]), float(d[1])), n=(float(n[0]), float(n[1])),
+                w=w, gap=gap)
+
+
+def wall_lane(obj, r, wall, points, seat_x):
+    """Pick a direction to drive ALONG the wall into the object (robot frame), or None if both are blocked
+    (= it is in a corner).  Returns (D, offset): D = unit driving direction, offset = how far from the
+    object's line (towards the open side) the robot's centre line runs."""
+    ox, oy = obj
+    n, w = wall['n'], wall['w']
+    offset = max(0.0, WALL_CLEAR - w)
+    best = None
+    for sign in (1.0, -1.0):
+        D = (sign * wall['d'][0], sign * wall['d'][1])
+        ok = True
+        for px, py in points or ():
+            qx, qy = px - ox, py - oy
+            if math.hypot(qx, qy) < r + 0.04:             # the object itself
+                continue
+            t, sd = qx * D[0] + qy * D[1], qx * n[0] + qy * n[1]
+            if sd < -w + 0.05:                            # the wall itself
+                continue
+            beyond = r + 0.02 < t < r + 0.45 and sd < 0.40                       # where the net lands
+            path = -(LINEUP_BACK + 0.35) < t < -(r + 0.02) and sd < offset + 0.32   # where the robot drives
+            if beyond or path:
+                ok = False
+                break
+        if ok:
+            lx = ox - D[0] * LINEUP_BACK + n[0] * offset
+            ly = oy - D[1] * LINEUP_BACK + n[1] * offset
+            dist = math.hypot(lx, ly)
+            if best is None or dist < best[0]:
+                best = (dist, D, offset)
+    return None if best is None else (best[1], best[2])
 
 
 def avoid(points, ignore=None, carry_x=0.0, look=0.9, half_width=0.42, stop_gap=0.15):
@@ -138,19 +246,32 @@ def avoid(points, ignore=None, carry_x=0.0, look=0.9, half_width=0.42, stop_gap=
     return clamp(turn, -0.6, 0.6), scale, blocked
 
 
-def sweep_blocked(points, carry_x, margin=0.15):
-    """Would turning on the spot swing the caged object / net into something?
+def turn_blocked(points, carry_x, turn, margin=0.15):
+    """Would turning on the spot by ``turn`` rad (+ = left) swing the cage into something?
 
-    With an object caged, the robot reaches out to ``carry_x`` (+ the net arms); turning sweeps a circle of
-    that radius.  Points inside it - except the caged object itself, straight ahead - are in the way.
-    """
+    Only the sector the cage sweeps through counts (plus the cage's own width), so a wall BESIDE the robot
+    does not stop a turn away from it.  (v6 counted everything within reach, so in a corner the robot backed
+    up for ever.)"""
     reach = carry_x + margin
+    half = math.atan2(0.36, carry_x)                      # the cage's half-width, as an angle
+    sweep = abs(turn) + half
     for px, py in points or ():
-        if px < carry_x + 0.08 and px > 0.0 and abs(py) < 0.36:
-            continue                                   # the caged object / net
-        if math.hypot(px, py) < reach and px > -0.30:
+        if 0.0 < px < carry_x + 0.08 and abs(py) < 0.36:
+            continue                                      # the caged object / net
+        rho = math.hypot(px, py)
+        if rho >= reach or rho < 0.31:                    # out of reach / the robot body's own circle
+            continue
+        a = math.atan2(py, px) * (1.0 if turn >= 0 else -1.0)   # angle measured in the turn direction
+        if a < -half:
+            a += 2 * math.pi
+        if a <= sweep:
             return True
     return False
+
+
+def rear_blocked(points):
+    """Something right behind the robot (no room to back up)?"""
+    return any(-0.45 < px < -0.12 and abs(py) < 0.27 for px, py in points or ())
 
 
 class Detour:
@@ -187,20 +308,54 @@ class Detour:
             return 0.0, 0.5 * self._dir
         if math.hypot(x - self._mark[0], y - self._mark[1]) > 0.5:
             self.active = False
-        return 0.15 * scale, clamp(turn, -0.4, 0.4)
+        return 0.22 * scale, clamp(turn, -0.4, 0.4)
 
 
 class GoTo:
     """Drive to a map-frame point, round obstacles, then face ``heading`` (or None)."""
 
-    def __init__(self, goal, heading=None, tol=0.12, max_speed=0.30, max_turn=0.7, carry_x=0.0):
+    STALL_TIME = 3.0           # told to move but not moving for this long -> wiggle free
+
+    def __init__(self, goal, heading=None, tol=0.12, max_speed=0.45, max_turn=0.9, carry_x=0.0):
         self.goal, self.heading, self.tol = goal, heading, tol
         self.max_speed, self.max_turn, self.carry_x = max_speed, max_turn, carry_x
         self.state = 'DRIVE'
         self.detour = Detour(carry_x=carry_x)
         self._best, self._best_t = None, None
+        self._turn_dir = None
+        self._ref, self._escape, self.stalls = None, None, 0
+
+    @property
+    def escaping(self):
+        return self._escape is not None
 
     def step(self, pose, now, points=()):
+        """One control step, with a stall watchdog round it: if the wheels are told to move but the robot has
+        not moved (3 cm) or turned (0.1 rad) for STALL_TIME, something is holding it (a wall behind it, the
+        cage caught on a pillar) - then it tries, in turn, an arc backwards, an arc forwards and a turn, each
+        for 1.5 s, away from the nearest obstacle."""
+        x, y, yaw = pose
+        if self._escape is not None:
+            if now < self._escape[0]:
+                return self._escape[1], self._escape[2], None
+            self._escape, self._ref = None, None
+        out = self._step(pose, now, points)
+        if abs(out[0]) < 0.02 and abs(out[1]) < 0.05:
+            self._ref = None
+        elif self._ref is None or math.hypot(x - self._ref[1], y - self._ref[2]) > 0.03 or \
+                abs(wrap(yaw - self._ref[3])) > 0.1:
+            self._ref = (now, x, y, yaw)
+        elif now - self._ref[0] > self.STALL_TIME:
+            self.stalls += 1
+            near = [(px, py) for px, py in points or () if not (0.0 < px < self.carry_x + 0.08 and abs(py) < 0.36)]
+            away = -1.0 if near and min(near, key=lambda q: math.hypot(*q))[1] > 0 else 1.0
+            lin, ang = [(-0.12, 0.4 * away), (0.10, 0.4 * away), (0.0, 0.5 * away)][(self.stalls - 1) % 3]
+            self._escape, self._ref, self._turn_dir = (now + 1.5, lin, ang), None, None
+            self.detour.active = False
+            return lin, ang, None
+        return out
+
+    def _step(self, pose, now, points=()):
         x, y, yaw = pose
         rx, ry = to_robot(pose, self.goal)
         dist, bearing = math.hypot(rx, ry), math.atan2(ry, rx)
@@ -215,12 +370,13 @@ class GoTo:
                 if self._best is None or dist < self._best - 0.10:     # progress watchdog
                     self._best, self._best_t = dist, now
                 if abs(bearing) > 0.6:
-                    # turn on the spot towards the goal - but with something in the cage, the cage sweeps a
-                    # wide circle: if anything is inside that circle, back away from it first
+                    # turn on the spot towards the goal - with something in the cage, only if the cage's sweep
+                    # is clear: the short way, else the long way, else back up, else creep forward
                     self._best_t = now
-                    if self.carry_x and sweep_blocked(points, self.carry_x):
-                        return -0.12, 0.0, None
-                    return 0.0, (1 if bearing > 0 else -1) * min(0.6, self.max_turn), None
+                    if not self.carry_x:
+                        return 0.0, (1 if bearing > 0 else -1) * min(0.8, self.max_turn), None
+                    return self._carry_turn(bearing, points)
+                self._turn_dir = None
                 turn_avoid, scale, blocked = avoid(points, carry_x=self.carry_x)
                 if blocked or now - self._best_t > 12.0:
                     self._best_t = now
@@ -238,6 +394,27 @@ class GoTo:
                 return 0.0, w, None
         return 0.0, 0.0, None
 
+    def _carry_turn(self, bearing, points):
+        """Turn on the spot with an object in the cage, without swinging it into anything."""
+        short = 1.0 if bearing > 0 else -1.0
+
+        def left(d):                                   # angle still to turn in direction d
+            return abs(bearing) if d == short else 2 * math.pi - abs(bearing)
+        if self._turn_dir is not None and turn_blocked(points, self.carry_x, self._turn_dir * left(self._turn_dir)):
+            self._turn_dir = None                      # something came into the way: plan again
+        if self._turn_dir is None:
+            for d in (short, -short):
+                if not turn_blocked(points, self.carry_x, d * left(d)):
+                    self._turn_dir = d
+                    break
+        if self._turn_dir is not None:
+            return 0.0, self._turn_dir * min(0.6, self.max_turn), None
+        if not rear_blocked(points):
+            return -0.12, 0.0, None
+        if not avoid(points, carry_x=self.carry_x, look=0.4)[2]:
+            return 0.08, 0.0, None
+        return 0.0, short * 0.2, None                  # boxed in: turn slowly the short way (watchdog helps)
+
     @property
     def done(self):
         return self.state == 'DONE'
@@ -247,23 +424,29 @@ class GoTo:
 class FetchController:
     """Find ``target`` with the camera, drive up to it, seat it in the V and cage it.
 
+    (hint)   started from a click in RViz: first drive to 0.9 m short of where it was last seen (ROAM)
     SEARCH   turn on the spot (one full turn) looking for it
     ROAM     not seen: drive to the nearest unvisited look-out point, then SEARCH again
     TURN     face the object
     APPROACH drive towards it, steering to keep it centred and round obstacles, slowing down near it
     COMMIT   last ~0.35 m on odometry (the object has dropped out of the image); stops early if the LiDAR
              already sees the big sphere / cylinder sitting in the V
+    WALL_LINEUP  (object against a wall: no floor behind it for the net) go to a point beside the wall,
+                 0.8 m before the object, facing ALONG the wall
+    WALL_IN  drive along the wall into the object: the V pushes it off the wall towards the middle,
+             and the net now drops on the clear floor further along the wall
     CAGE     close the web cage (stand still: the net goes out past the object, drops and pulls it in)
     BACKOFF  net BLOCKED: reverse a little, then COMMIT + CAGE once more
     """
 
-    def __init__(self, target, lookouts=(), search_turn=0.5, max_speed=0.25, min_speed=0.06, commit_dist=0.35,
-                 push_extra=0.04, creep=0.0, stale=1.0, timeout=300.0):
+    def __init__(self, target, lookouts=(), search_turn=0.7, max_speed=0.30, min_speed=0.06, commit_dist=0.35,
+                 push_extra=0.04, creep=0.0, stale=1.0, timeout=300.0, hint=None, commit_speed=0.06):
         if target not in SEAT_X:
             raise ValueError(f'unknown target {target}')
         self.target, self.lookouts = target, list(lookouts)
         self.p = dict(search_turn=search_turn, max_speed=max_speed, min_speed=min_speed,
-                      commit_dist=commit_dist, push_extra=push_extra, creep=creep, stale=stale, timeout=timeout)
+                      commit_dist=commit_dist, push_extra=push_extra, creep=creep, stale=stale, timeout=timeout,
+                      commit_speed=commit_speed)
         self.state, self.message = 'SEARCH', f'looking for the {target.replace("_", " ")}'
         self.est = None
         self.last_seen = self.start = None
@@ -272,10 +455,12 @@ class FetchController:
         self._mark, self._todo = None, 0.0
         self._cage_sent = self._retried = False
         self.detour = Detour()
+        self._wall_checked, self._wall = False, None
+        self.hint = hint
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target at ``rel_xy`` (robot frame)."""
-        if self.state in ('COMMIT', 'CAGE', 'BACKOFF', DONE, FAILED):
+        if self.state in ('COMMIT', 'CAGE', 'BACKOFF', 'WALL_IN', DONE, FAILED):
             return
         p = to_map(pose, rel_xy)
         self.est = p if self.est is None else (0.6 * self.est[0] + 0.4 * p[0], 0.6 * self.est[1] + 0.4 * p[1])
@@ -290,6 +475,12 @@ class FetchController:
             return self._fail('timed out')
         p, (x, y, yaw) = self.p, pose
         seen = self.last_seen is not None and now - self.last_seen < p['stale']
+
+        if self.hint is not None:                    # clicked in RViz: go and look where it was last seen
+            self._roam = GoTo(standoff(pose, self.hint, 0.9))
+            self.hint = None
+            if not seen:
+                self.state, self.message = 'ROAM', 'going to where it was last seen'
 
         if self.state in ('SEARCH', 'ROAM') and seen:
             self.state, self.message = 'TURN', 'found it: turning to face it'
@@ -331,6 +522,43 @@ class FetchController:
             else:
                 return 0.0, clamp(1.5 * bearing, -0.6, 0.6), None
 
+        if self.state == 'APPROACH' and not self._wall_checked and rng < 1.1:
+            self._wall_checked = True
+            r = SLICE_R.get(self.target, RADIUS[self.target])
+            wall = wall_behind((rx, ry), r, points)
+            if wall is not None and wall.get('corner'):
+                return self._fail('it is jammed in a corner: no room for the net - nudge it out first')
+            if wall is not None:
+                lane = wall_lane((rx, ry), r, wall, points, SEAT_X[self.target])
+                if lane is None:
+                    return self._fail('it is jammed in a corner: no room for the net - nudge it out first')
+                (dx, dy), offset = lane
+                c, s = math.cos(yaw), math.sin(yaw)
+                D = (c * dx - s * dy, s * dx + c * dy)                       # -> map frame
+                N = (c * wall['n'][0] - s * wall['n'][1], s * wall['n'][0] + c * wall['n'][1])
+                self._wall = dict(D=D, N=N, offset=offset, side=1.0 if D[0] * N[1] - D[1] * N[0] > 0 else -1.0)
+                ex, ey = self.est
+                goal = (ex - D[0] * LINEUP_BACK + N[0] * (offset + 0.08),
+                        ey - D[1] * LINEUP_BACK + N[1] * (offset + 0.08))
+                self._lineup = GoTo(goal, heading=math.atan2(D[1], D[0]), max_speed=0.2)
+                self.state, self.message = 'WALL_LINEUP', 'it is against a wall: lining up to come in along the wall'
+                return 0.0, 0.0, None
+
+        if self.state == 'WALL_LINEUP':
+            out = self._lineup.step(pose, now, points)
+            if not self._lineup.done:
+                return out
+            self.state, self.message = 'WALL_IN', 'driving along the wall into it'
+
+        if self.state == 'WALL_IN':
+            D, N = self._wall['D'], self._wall['N']
+            qx, qy = x - self.est[0], y - self.est[1]
+            t, sd = qx * D[0] + qy * D[1], qx * N[0] + qy * N[1]
+            if seated_by_lidar(self.target, points) or t >= -SEAT_X[self.target] + p['push_extra']:
+                return self._start_cage('pushed it off the wall into the V: closing the web cage')
+            want = math.atan2(D[1], D[0]) + self._wall['side'] * clamp(1.5 * (self._wall['offset'] - sd), -0.3, 0.3)
+            return 0.08, clamp(2.0 * wrap(want - yaw), -0.4, 0.4), None
+
         if self.state == 'APPROACH':
             to_go = rng - SEAT_X[self.target]
             if seated_by_lidar(self.target, points):
@@ -354,7 +582,7 @@ class FetchController:
         if self.state == 'COMMIT':
             if seated_by_lidar(self.target, points) or math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
                 return self._start_cage('seated: closing the web cage')
-            return p['min_speed'], clamp(bearing, -0.2, 0.2), None
+            return p['commit_speed'], clamp(bearing, -0.2, 0.2), None
 
         if self.state == 'CAGE':
             if not self._cage_sent:
@@ -537,12 +765,17 @@ class DeliverController:
     ENTER    drive straight in, holding this object's parking lane
     (check)  before letting go: bay walls on BOTH sides in the LiDAR, else REALIGN (back out, line up again)
     RELEASE  lift the net
-    EXIT     reverse straight out
+    EXIT     wait a second for it to settle, then reverse straight out
+    CHECK    look back into the bay: the camera must see it INSIDE.  Seen outside (it rolled out) -> report it
+             lost, so the mission goes back for it.  Not seen at all -> carry on (it may just be hidden).
     TUCK     boom in, ready for the next object
-    While STAGE / ENTER run, the cargo is watched: if it is missing for 1.5 s, stop and report it lost.
+    While carrying, it NEVER lets go because a check merely fails to SEE the object (the camera can't see the
+    small sphere behind the V cradle, and a LiDAR miss is not proof): only a camera sighting of the object lying
+    AWAY from the cage (twice within 1.5 s) counts as "it fell out" -> stop and report it lost.
     """
+    CHECK_TIME = 2.5
     STAGE_DIST = 1.3
-    LOST_AFTER = 1.5
+    AWAY = 0.6                  # a sighting this far from where the caged object sits = it is not in the cage
 
     def __init__(self, target, bay, timeout=240.0):
         self.target, self.bay, self.timeout = target, bay, timeout
@@ -552,35 +785,44 @@ class DeliverController:
         self.enter_to = along - seat
         # turn gently with the big sphere: it is heavy and sticks out in front
         self.goto = GoTo(bay.point(-self.STAGE_DIST, self.across), heading=bay.heading, carry_x=self.carry_x,
+                         max_speed=0.30,
                          max_turn=0.45 if target == 'large_sphere' else 0.7)
         self.state, self.message = 'STAGE', 'carrying it to the bay'
         self.start = None
         self.lost = False
         self._last_fit = -9.0
         self._realigns = 0
-        self._missing_since = None
+        self._away_at = None
         self._sent = False
         self._mark = None
+        self._seen = None
+        self._t = None
+
+    def observe(self, pose, rel_xy, now):
+        """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
+        after letting go, CHECK uses it to see whether it is really in the bay."""
+        self._seen = (to_map(pose, rel_xy), now)
+        if self.state in ('STAGE', 'ENTER', 'REALIGN') and \
+                math.hypot(rel_xy[0] - SEAT_X[self.target], rel_xy[1]) > self.AWAY:
+            if self._away_at is not None and now - self._away_at < 1.5:
+                self.state, self.lost = FAILED, True
+                self.message = f'the {self.target.replace("_", " ")} fell out - I can see it on the floor'
+            self._away_at = now
+
+    def in_bay(self, p):
+        along, across = self.bay.to_bay([p])[0]
+        r = RADIUS[self.target]
+        return 0.5 * r < along < self.bay.BACK_X and abs(across) < self.bay.SIDE_Y
 
     def step(self, pose, now, cage_state='', points=(), cargo=''):
         if self.start is None:
             self.start = now
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
-        if now - self.start > self.timeout:
+        if now - self.start > self.timeout and self.state not in ('CHECK', 'TUCK'):
             self.state, self.message = FAILED, 'timed out on the way to the bay'
             return 0.0, 0.0, None
         x, y, yaw = pose
-
-        if self.state in ('STAGE', 'ENTER', 'REALIGN'):
-            if cargo == 'LOST':
-                self._missing_since = self._missing_since if self._missing_since is not None else now
-                if now - self._missing_since > self.LOST_AFTER:
-                    self.state, self.lost = FAILED, True
-                    self.message = f'the {self.target.replace("_", " ")} is no longer in the cage'
-                    return 0.0, 0.0, None
-            else:
-                self._missing_since = None
 
         # LiDAR: match the bay walls once a second when they are in range
         if self.state in ('STAGE', 'ENTER') and now - self._last_fit > 1.0 and \
@@ -597,6 +839,7 @@ class DeliverController:
         if self.state == 'STAGE':
             self.goto.goal = self.bay.point(-self.STAGE_DIST, self.across)
             out = self.goto.step(pose, now, points)
+            self.message = 'stuck: wiggling free' if self.goto.escaping else 'carrying it to the bay'
             if not self.goto.done:
                 return out
             self.state, self.message = 'ENTER', 'lined up: driving into the bay'
@@ -620,21 +863,35 @@ class DeliverController:
                 self.state, self.message, self._sent = 'RELEASE', 'inside, walls on both sides: releasing it', False
                 return 0.0, 0.0, None
             err = wrap(self.bay.heading - yaw) - clamp(1.2 * (across - self.across), -0.25, 0.25)
-            return 0.15, clamp(1.5 * err, -0.3, 0.3), None
+            return 0.18, clamp(1.5 * err, -0.3, 0.3), None
 
         if self.state == 'RELEASE':
             if not self._sent:
                 self._sent = True
                 return 0.0, 0.0, 'release'
             if cage_state.startswith('OPEN'):
-                self.state, self.message, self._mark = 'EXIT', 'released: backing out', (x, y)
+                self.state, self.message, self._mark, self._t = 'EXIT', 'released: letting it settle', (x, y), now
             return 0.0, 0.0, None
 
         if self.state == 'EXIT':
-            if math.hypot(x - self._mark[0], y - self._mark[1]) >= self.enter_to + 1.0:
-                self.state, self.message, self._sent = 'TUCK', 'tucking the cage', False
+            if now - self._t < 1.0:                    # let it settle before moving away
                 return 0.0, 0.0, None
-            return -0.18, 0.0, None
+            self.message = 'released: backing out'
+            moved = math.hypot(x - self._mark[0], y - self._mark[1])
+            if moved >= self.enter_to + 1.0:
+                self.state, self.message, self._t, self._seen = 'CHECK', 'checking it is really in the bay', now, None
+                return 0.0, 0.0, None
+            return (-0.12 if moved < 0.3 else -0.30), 0.0, None
+
+        if self.state == 'CHECK':
+            seen = self._seen is not None and self._seen[1] >= self._t
+            if seen and not self.in_bay(self._seen[0]):
+                self.state, self.lost = FAILED, True
+                self.message = f'the {self.target.replace("_", " ")} rolled out of the bay'
+                return 0.0, 0.0, None
+            if seen or now - self._t > self.CHECK_TIME:
+                self.state, self.message, self._sent = 'TUCK', 'in the bay' if seen else 'not in view - assuming it is in', False
+            return 0.0, 0.0, None
 
         if self.state == 'TUCK':
             if not self._sent:
@@ -670,12 +927,19 @@ class CageReset:
 class GoPlace:
     """Drive to a named place (home / bay entrance) and face the given heading."""
 
-    def __init__(self, name, goal, heading, carry_x=0.0):
-        self.name = name
+    def __init__(self, name, goal, heading, carry_x=0.0, timeout=120.0):
+        self.name, self.timeout, self.start = name, timeout, None
         self.goto = GoTo(goal, heading=heading, carry_x=carry_x)
         self.state, self.message = 'GO', f'driving to the {name}'
 
     def step(self, pose, now, cage_state='', points=(), cargo=''):
+        if self.start is None:
+            self.start = now
+        if self.state in (DONE, FAILED):
+            return 0.0, 0.0, None
+        if now - self.start > self.timeout:
+            self.state, self.message = FAILED, f'could not reach the {self.name} (blocked?)'
+            return 0.0, 0.0, None
         out = self.goto.step(pose, now, points)
         if self.goto.done:
             self.state, self.message = DONE, f'at the {self.name}'
@@ -690,17 +954,19 @@ class Mission:
     (after resetting the cage), at most ``retries`` times.
     """
 
-    def __init__(self, targets, bay, lookouts=(), retries=2):
+    def __init__(self, targets, bay, lookouts=(), retries=2, hint=None):
         self.todo = sorted(targets, key=lambda n: n != 'large_sphere')
         self.bay, self.lookouts, self.retries = bay, list(lookouts), retries
         self.delivered, self.skipped = [], []
         self._tries = {}
+        self._hint = hint                    # where the first target was last seen (a click in RViz)
         self.current = None
         self.state, self.message = 'RUNNING', 'starting'
         self._next()
 
     def _fetch(self):
-        self.current = FetchController(self.todo[0], lookouts=self.lookouts)
+        self.current = FetchController(self.todo[0], lookouts=self.lookouts, hint=self._hint)
+        self._hint = None
 
     def _next(self):
         if not self.todo:
@@ -725,12 +991,13 @@ class Mission:
     @property
     def carrying(self):
         """The object in the cage right now (or None)."""
-        if isinstance(self.current, DeliverController) and self.current.state in ('STAGE', 'ENTER', 'REALIGN'):
+        if isinstance(self.current, DeliverController) and \
+                self.current.state in ('STAGE', 'ENTER', 'REALIGN'):
             return self.target
         return None
 
     def observe_object(self, name, pose, rel_xy, now):
-        if isinstance(self.current, FetchController) and name == self.current.target:
+        if isinstance(self.current, (FetchController, DeliverController)) and name == self.current.target:
             self.current.observe(pose, rel_xy, now)
 
     def observe_strip(self, pose, rel_xy):
