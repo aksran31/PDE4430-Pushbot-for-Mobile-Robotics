@@ -10,6 +10,11 @@ Commands on /autopilot/command (std_msgs/String) - spidey_console keys 1-5 and 0
     go_home                                            drive back to the start pad and face the way it started
     cancel                                             stop now
 
+Clicks in RViz (toolbar):
+    2D Goal Pose   click + drag on the floor   -> drive there and face the arrow
+    Publish Point  click on an object marker   -> deliver that object to the bay
+                   click anywhere else         -> drive there
+
 Topics
   subscribes  /odom                     nav_msgs/Odometry          fallback pose if SLAM is not running
               TF map -> base_footprint                             pose from SLAM (slam_toolbox), preferred
@@ -18,11 +23,15 @@ Topics
               /webslinger/bay_strip     geometry_msgs/PoseStamped  the whole yellow strip seen: nudges the bay
               /webslinger/cargo_visible std_msgs/String            camera: objects seen where a caged one sits
               /web_cage/state           std_msgs/String            cage closed / open / blocked
-              /imu                      sensor_msgs/Imu            tilt guard: leaning > 12 deg -> stop + lift net
+              /imu                      sensor_msgs/Imu            tilt guard: leaning > 15 deg for 0.5 s -> stop
+              /goal_pose                geometry_msgs/PoseStamped  RViz "2D Goal Pose": go there
+              /clicked_point            geometry_msgs/PointStamped RViz "Publish Point": deliver object / go there
   publishes   /cmd_vel                  geometry_msgs/TwistStamped ONLY while a behaviour is running
               /web_cage/command         std_msgs/String            cage_small / cage_large / release / stow
               /autopilot/state          std_msgs/String            "RUNNING deliver large_sphere: STAGE | ..."
-              /webslinger/cargo         std_msgs/String            "OK large_sphere" / "LOST large_sphere" / "EMPTY"
+              /webslinger/cargo         std_msgs/String            "OK large_sphere" / "NOT SEEN large_sphere" / "EMPTY"
+                                                                   (information only - never makes it let go)
+              /autopilot/known_objects  visualization_msgs/MarkerArray  where each object was last seen (click it)
 
 The behaviours are in autopilot.py, tested in a simulated copy of the arena (test/test_autopilot.py).
 The bay and the look-out points come from the map in config/params.yaml (static walls, like a SLAM map);
@@ -40,11 +49,15 @@ from rclpy.time import Time
 from sensor_msgs.msg import Imu, LaserScan
 from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
+from visualization_msgs.msg import Marker, MarkerArray
 
 from bay_pusher.autopilot import (DONE, FAILED, TILT_LIMIT, Bay, FetchController, GoPlace, Mission,
-                                  cargo_present, tilt_angle, world_to_map)
+                                  cargo_present, pick_clicked_object, tilt_angle, to_map, world_to_map)
 
 TARGETS = {'small': 'small_sphere', 'large': 'large_sphere', 'cylinder': 'cylinder'}
+MARKER = {'large_sphere': (Marker.SPHERE, 0.6, 0.6, (0.1, 0.3, 1.0)),
+          'small_sphere': (Marker.SPHERE, 0.2, 0.2, (1.0, 0.15, 0.15)),
+          'cylinder': (Marker.CYLINDER, 0.2, 0.4, (0.1, 0.9, 0.2))}
 CAGED_WHAT = {'CAGED_LARGE': ('large_sphere',), 'CAGED_SMALL': ('small_sphere', 'cylinder')}
 
 
@@ -91,6 +104,12 @@ class AutoPilot(Node):
         self.create_subscription(String, '/webslinger/cargo_visible', self.on_cam_cargo, 10)
         self.create_subscription(Imu, '/imu', self.on_imu, qos_profile_sensor_data)
         self.tilted = False
+        self._tilt_since = None
+        self.known = {}                 # name -> (x, y) where the camera last saw it, in self.frame
+        self.known_pub = self.create_publisher(MarkerArray, '/autopilot/known_objects', 10)
+        self.create_subscription(PoseStamped, '/goal_pose', self.on_goal_pose, 10)
+        self.create_subscription(PointStamped, '/clicked_point', self.on_clicked_point, 10)
+        self.create_timer(0.5, self.publish_known)
         for name in TARGETS.values():
             self.create_subscription(PointStamped, f'/webslinger/{name}',
                                      lambda msg, n=name: self.on_sighting(n, msg), 10)
@@ -115,6 +134,7 @@ class AutoPilot(Node):
                 yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
                 if self.frame != 'map':
                     self.frame = 'map'
+                    self.known = {}             # remembered in the old frame: forget
                     self.get_logger().info('using the SLAM map pose (drift-corrected)')
                 return (t.transform.translation.x, t.transform.translation.y, yaw)
             except TransformException:
@@ -143,12 +163,17 @@ class AutoPilot(Node):
         something has been the usual cause of tipping).  Re-arms once it is level again."""
         q = msg.orientation
         tilt = tilt_angle(q.x, q.y, q.z, q.w)
-        if tilt > TILT_LIMIT and not self.tilted:
+        now = self.now()
+        if tilt > TILT_LIMIT:
+            self._tilt_since = self._tilt_since if self._tilt_since is not None else now
+        else:
+            self._tilt_since = None
+        # a steady lean (not one bump), and it only STOPS: lifting the net would just drop the object
+        if self._tilt_since is not None and now - self._tilt_since > 0.5 and not self.tilted:
             self.tilted = True
             self.job = None
             self.send(0.0, 0.0)
-            self.cage_pub.publish(String(data='release'))
-            self.publish_state(f'TILT | robot leaning {math.degrees(tilt):.0f} deg: stopped and lifted the net')
+            self.publish_state(f'TILT | robot leaning {math.degrees(tilt):.0f} deg: stopped')
             self.get_logger().error(f'TILT GUARD: {math.degrees(tilt):.0f} deg')
         elif tilt < TILT_LIMIT * 0.5 and self.tilted:
             self.tilted = False
@@ -159,9 +184,13 @@ class AutoPilot(Node):
 
     def on_sighting(self, name, msg):
         pose = self.pose
-        if pose is None or self.job is None:
+        if pose is None:
             return
         rel = (msg.point.x, msg.point.y)
+        if name != self.carried():
+            self.known[name] = to_map(pose, rel)
+        if self.job is None:
+            return
         if isinstance(self.job, Mission):
             self.job.observe_object(name, pose, rel, self.now())
         elif isinstance(self.job, FetchController) and self.job.target == name:
@@ -189,13 +218,90 @@ class AutoPilot(Node):
         if what is None:
             self.cargo = 'EMPTY'
         elif self.cage_state.startswith('CAGED') or isinstance(self.job, Mission):
-            self.cargo = 'OK' if cargo_present(what, self.points, self.cam_cargo) else 'LOST'
+            self.cargo = 'OK' if cargo_present(what, self.points, self.cam_cargo) else 'NOT SEEN'
         text = self.cargo if what is None else f'{self.cargo} {what}'
         if text != self.last_cargo:
             self.cargo_pub.publish(String(data=text))
-            if self.cargo == 'LOST':
-                self.get_logger().warn(f'cargo check: the {what} is NOT in the cage')
+            if self.cargo == 'NOT SEEN':
+                self.get_logger().info(f'cargo check: cannot see the {what} in the cage right now')
             self.last_cargo = text
+
+    # ------------------------------------------------------------------ clicks in RViz
+    def carried(self):
+        """The object in the cage right now (its marker should not stay behind on the floor)."""
+        return self.job.carrying if isinstance(self.job, Mission) else None
+
+    def to_my_frame(self, header, x, y):
+        """A clicked point (in RViz's fixed frame) -> the frame the robot's pose is in.  None if no TF yet."""
+        src = header.frame_id or self.frame
+        if src == self.frame:
+            return x, y
+        try:
+            t = self.tf_buffer.lookup_transform(self.frame, src, Time(), Duration(seconds=0.2))
+        except TransformException as e:
+            self.get_logger().warn(f'cannot use the click: no transform {src} -> {self.frame} ({e})')
+            return None
+        q, tr = t.transform.rotation, t.transform.translation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        return to_map((tr.x, tr.y, yaw), (x, y))
+
+    def on_goal_pose(self, msg):
+        """RViz "2D Goal Pose": drive to the point and face the arrow."""
+        p = self.to_my_frame(msg.header, msg.pose.position.x, msg.pose.position.y)
+        if p is None or self.pose is None or self.tilted:
+            return
+        q = msg.pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        if msg.header.frame_id and msg.header.frame_id != self.frame:      # the arrow, turned into my frame
+            yaw += self.pose_frame_offset(msg.header.frame_id)
+        self.job = GoPlace('clicked point', p, yaw)
+        self.get_logger().info(f'2D Goal Pose: going to ({p[0]:.2f}, {p[1]:.2f})')
+
+    def pose_frame_offset(self, src):
+        try:
+            q = self.tf_buffer.lookup_transform(self.frame, src, Time()).transform.rotation
+            return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        except TransformException:
+            return 0.0
+
+    def on_clicked_point(self, msg):
+        """RViz "Publish Point": on an object marker -> deliver it; anywhere else -> drive there."""
+        p = self.to_my_frame(msg.header, msg.point.x, msg.point.y)
+        if p is None or self.pose is None or self.tilted:
+            return
+        name = pick_clicked_object(p, self.known)
+        if name is None:
+            self.job = GoPlace('clicked point', p, None)
+            self.get_logger().info(f'clicked the floor: going to ({p[0]:.2f}, {p[1]:.2f})')
+            return
+        if name in self.bay.contents:
+            self.publish_state(f'REFUSED | the {name.replace("_", " ")} is already in the bay')
+            return
+        problem = self.bay.parking_problem(name)
+        if problem:
+            self.publish_state(f'REFUSED | {problem}')
+            return
+        self.job = Mission([name], self.bay, lookouts=self.lookouts, hint=self.known[name])
+        self.get_logger().info(f'clicked the {name.replace("_", " ")}: delivering it')
+
+    def publish_known(self):
+        """Markers where each object was last seen - something to click on in RViz."""
+        out, stamp = MarkerArray(), self.get_clock().now().to_msg()
+        for i, name in enumerate(TARGETS.values()):
+            m = Marker()
+            m.header.stamp, m.header.frame_id = stamp, self.frame
+            m.ns, m.id = 'known_objects', i
+            if name not in self.known or name == self.carried():
+                m.action = Marker.DELETE
+            else:
+                kind, d, h, (r, g, b) = MARKER[name]
+                m.type, m.action = kind, Marker.ADD
+                m.pose.position.x, m.pose.position.y = self.known[name]
+                m.pose.position.z, m.pose.orientation.w = h / 2, 1.0
+                m.scale.x, m.scale.y, m.scale.z = d, d, h
+                m.color.r, m.color.g, m.color.b, m.color.a = r, g, b, 0.5
+            out.markers.append(m)
+        self.known_pub.publish(out)
 
     # ------------------------------------------------------------------ commands
     def on_command(self, msg):
