@@ -33,13 +33,17 @@ HELP = """\
    Q / E      curve forward-left / right
    space      stop now   + / -      gear
  WEB CAGE
-   C  cage small sphere / cylinder (net goes
-   B  cage BIG sphere          out, drops, pulls in)
+   C  cage small sphere / cylinder
+   B  cage BIG sphere
+      (net goes out, drops, pulls it in)
    R  release (net up)     T  tuck (boom in)
  AUTOPILOT (find, cage, deliver to the bay)
    1 small sphere  2 big sphere  3 cylinder
    4 all three     5 go to bay   0 go home
    drive key / space = stop the autopilot
+ RVIZ CLICKS
+   2D Goal Pose   drive there, face the arrow
+   Publish Point  on an object: deliver it
  Ctrl+C  quit (stops the robot)"""
 STATUS_ROW = HELP.count('\n') + 3          # screen row of the first status line (help + 1 blank line)
 
@@ -120,8 +124,6 @@ class SpideyConsole(Node):
         gear = 'CREEP' if self.keys.creeping else self.keys.gear_name
         drive = f'  [{gear}]  speed {self.lin:+.2f} m/s   turn {self.ang:+.2f} rad/s'
         cargo = f'  [cargo {self.cargo}]' if self.cargo and not self.cargo.startswith('EMPTY') else ''
-        if self.cargo.startswith('LOST'):
-            cargo = '  [!! CAGE EMPTY - object lost !!]'
         cage = f'  cage: {self.cage_state}{cargo}'
         auto = f'  auto: {self.auto_state}'
         # ESC 7 / ESC 8 = save / restore cursor; ESC[K = clear to end of line.  Lines are cut to the
