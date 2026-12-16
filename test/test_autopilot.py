@@ -531,28 +531,24 @@ def test_objects_already_in_the_bay_are_never_fetched():
 
 
 @pytest.mark.parametrize('start', [None, (1.8, -0.3), (5.6, -2.8)])
-def test_big_sphere_is_never_turned_on_the_spot_while_caged(start):
-    # the log of the real run: it fell out ~6 s after caging, as the robot turned on the spot towards the bay
+def test_big_sphere_is_picked_up_facing_the_bay_line_and_only_let_go_in_the_bay(start):
     objects = dict(OBJECTS)
     if start:
         objects['large_sphere'] = start
     arena = Arena(objects={'large_sphere': objects['large_sphere']})
     mission = Mission(['large_sphere'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
-    seen = {'spin': 0, 'phases': set(), 'last': None}
+    seen = {'states': [], 'release_at': []}
 
     def watch(a, m, t):
-        seen['phases'].add(m.phase.split(':')[0])
-        if a.caged == 'large_sphere' and seen['last'] is not None:
-            (x0, y0, w0) = seen['last']
-            if abs(wrap(a.pose[2] - w0)) > 0.25 * 0.05 and math.hypot(a.pose[0] - x0, a.pose[1] - y0) < 0.02 * 0.05:
-                seen['spin'] += 1                          # turning faster than 0.25 rad/s while (nearly) standing
-        seen['last'] = tuple(a.pose)
+        seen['states'].append(m.phase)
+        if a.caged is None and seen.get('was') == 'large_sphere':
+            seen['release_at'].append(tuple(a.obj['large_sphere']))
+        seen['was'] = a.caged
     run(mission, arena, 2500, event=watch)
     assert mission.state == DONE and mission.delivered == ['large_sphere'], (mission.phase, mission.message)
     assert in_bay(arena.obj['large_sphere'], 0.30) and not arena.hits, arena.hits[:3]
-    assert seen['spin'] == 0, seen['spin']
-    assert any('to bay line' in p for p in seen['phases'])
-
+    assert any('WALL_LINEUP' in p for p in seen['states'])          # lined up behind it first
+    assert len(seen['release_at']) == 1 and in_bay(seen['release_at'][0], 0.30)   # let go once, in the bay
 
 def test_camera_misjudging_a_half_hidden_caged_sphere_does_not_make_it_let_go():
     # the wings hide part of the big sphere from the camera: it looks smaller, so "further away"

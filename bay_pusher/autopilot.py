@@ -1005,72 +1005,6 @@ def _seg_dist(p, a, b):
     return math.hypot(a[0] + t * dx - p[0], a[1] + t * dy - p[1])
 
 
-class Reposition:
-    """Big sphere, first leg: carry it STRAIGHT ahead to ``spot`` on the bay's centre line and let go there.
-
-    It was caged facing ``spot`` (FetchController approach_fn), so this never turns on the spot with it in the
-    cage.  Then it is caged again facing the bay, and DeliverController carries it straight in.
-    CARRY -> RELEASE (wings open, net up) -> BACK (reverse 0.5 m) -> done.  Seen lying away from the cage = lost.
-    """
-
-    AWAY = 0.6
-
-    def __init__(self, target, spot, timeout=200.0):
-        self.target, self.spot, self.timeout = target, spot, timeout
-        self.carry_x = geo.net_x('large')
-        self.state, self.message = 'CARRY', 'carrying it straight to the bay line'
-        self.goto, self.start, self.lost = None, None, False
-        self._away_at, self._sent, self._mark, self._t = None, False, None, None
-        self._cargo = ''
-
-    def observe(self, pose, rel_xy, now):
-        if lidar_vetoes(self.target, self._cargo):
-            return
-        if self.state == 'CARRY' and math.hypot(rel_xy[0] - SEAT_X[self.target], rel_xy[1]) > self.AWAY:
-            if self._away_at is not None and now - self._away_at < 1.5:
-                self.state, self.lost = FAILED, True
-                self.message = f'the {self.target.replace("_", " ")} fell out - I can see it on the floor'
-            self._away_at = now
-
-    def step(self, pose, now, cage_state='', points=(), cargo=''):
-        if self.start is None:
-            self.start = now
-        if self.state in (DONE, FAILED):
-            return 0.0, 0.0, None
-        self._cargo = cargo
-        if now - self.start > self.timeout:
-            self.state, self.message = FAILED, 'timed out carrying it to the bay line'
-            return 0.0, 0.0, None
-        x, y, yaw = pose
-        if self.state == 'CARRY':
-            if self.goto is None:                         # robot stops SEAT_X short of the spot, same heading
-                dx, dy = self.spot[0] - x, self.spot[1] - y
-                d = math.hypot(dx, dy) or 1.0
-                seat = SEAT_X[self.target]
-                self.goto = GoTo((self.spot[0] - dx / d * seat, self.spot[1] - dy / d * seat),
-                                 carry_x=self.carry_x, max_speed=0.25, max_turn=0.3)
-            out = self.goto.step(pose, now, points)
-            if not self.goto.done:
-                return out
-            self.state, self.message, self._sent = 'RELEASE', 'on the bay line: letting go to pick it up facing the bay', False
-        if self.state == 'RELEASE':
-            if not self._sent:
-                self._sent = True
-                return 0.0, 0.0, 'release'
-            if cage_state.startswith('OPEN'):
-                self.state, self.message, self._mark, self._t = 'BACK', 'letting it settle', (x, y), now
-            return 0.0, 0.0, None
-        if self.state == 'BACK':
-            if now - self._t < 1.0:                       # let it settle before moving away
-                return 0.0, 0.0, None
-            self.message = 'backing off'
-            if math.hypot(x - self._mark[0], y - self._mark[1]) >= 0.5:
-                self.state, self.message = DONE, 'it is on the bay line'
-                return 0.0, 0.0, None
-            return -0.15, 0.0, None
-        return 0.0, 0.0, None
-
-
 class CageReset:
     """Lift the net and pull the boom in (e.g. before going back for an object that fell out)."""
 
@@ -1127,14 +1061,12 @@ class Mission:
         self.delivered, self.skipped = [], []
         self._tries = {}
         self._hint = hint                    # where the first target was last seen (a click in RViz)
-        self._leg = 1                        # big sphere: 1 = to the bay line, 2 = into the bay
         self._spot = None
         self.current = None
         self.state, self.message = 'RUNNING', 'starting'
         self._next()
 
-    # the big sphere is never turned with on the spot: leg 1 carries it straight to SPOT on the bay's centre
-    # line, leg 2 cages it again facing the bay and carries it straight in
+    # the big sphere is picked up facing a point on the bay's centre line, so the carry starts straight
     def bay_line_spot(self, k=0):
         """k-th candidate drop-off spot on the bay's centre line (0 = nearest the bay, then 0.3 m further out)."""
         seat = SEAT_X['large_sphere']
@@ -1156,10 +1088,11 @@ class Mission:
         along, across = self.bay.to_bay([p])[0]
         return abs(across - spot_across) < 0.12 and along <= spot_along + 0.05
 
-    def _leg1_heading(self, est, map_points=()):
-        """Heading to pick the big sphere up on: towards a drop-off spot on the bay line that it can be carried
-        to in a STRAIGHT line (corridor clear of pillars in the scan), with room to line up behind it.
-        None = no such spot: come in directly (and carry it with slow turns only)."""
+    def _pickup_heading(self, est, map_points=()):
+        """Heading to pick the big sphere up on: towards a point on the bay's centre line that it can then be
+        carried to in a STRAIGHT line (corridor clear of pillars in the scan), with room to line up behind it.
+        Caged facing that way, the robot drives off straight and only has to turn gently once, near the bay.
+        None = no such line: come in directly."""
         r = RADIUS['large_sphere']
         own = (est, r + 0.08)                              # the sphere's own scan points
         for k in range(6):
@@ -1181,7 +1114,7 @@ class Mission:
     def _fetch(self):
         approach = None
         if self.todo[0] == 'large_sphere':
-            approach = self._leg1_heading if self._leg == 1 else (lambda est, pts: self.bay.heading)
+            approach = self._pickup_heading
         self.current = FetchController(self.todo[0], lookouts=self.lookouts, hint=self._hint, approach_fn=approach)
         self._hint = None
 
@@ -1202,8 +1135,7 @@ class Mission:
     def phase(self):
         if self.current is None:
             return self.state
-        kind = {FetchController: 'fetch', DeliverController: 'deliver', CageReset: 'reset',
-                Reposition: 'to bay line'}[type(self.current)]
+        kind = {FetchController: 'fetch', DeliverController: 'deliver', CageReset: 'reset'}[type(self.current)]
         return f'{kind} {self.target}: {self.current.state}'
 
     @property
@@ -1212,15 +1144,12 @@ class Mission:
         if isinstance(self.current, DeliverController) and \
                 self.current.state in ('STAGE', 'ENTER', 'REALIGN'):
             return self.target
-        if isinstance(self.current, Reposition) and self.current.state == 'CARRY':
-            return self.target
         return None
 
     def observe_object(self, name, pose, rel_xy, now):
         if isinstance(self.current, FetchController) and self.bay.contains(to_map(pose, rel_xy)):
             return          # already in the bay: never go fetching inside it (walls all round - it tipped there)
-        if isinstance(self.current, (FetchController, DeliverController, Reposition)) and \
-                name == self.current.target:
+        if isinstance(self.current, (FetchController, DeliverController)) and name == self.current.target:
             self.current.observe(pose, rel_xy, now)
 
     def observe_strip(self, pose, rel_xy):
@@ -1234,25 +1163,18 @@ class Mission:
         cur = self.current
         if cur.state == DONE:
             if isinstance(cur, FetchController):
-                big_leg1 = cur.target == 'large_sphere' and self._leg == 1
-                if big_leg1 and cur.approach_heading is not None and \
-                        abs(wrap(cur.approach_heading - self.bay.heading)) > 0.2:
-                    self.current = Reposition(cur.target, self._spot)
-                else:
-                    lined_up = cur.target == 'large_sphere' and cur.approach_heading is not None
-                    self.current = DeliverController(self.todo[0], self.bay, lined_up=lined_up)
-            elif isinstance(cur, Reposition):
-                self._leg = 2
-                self._fetch()
+                # (v8 tried putting the big sphere down on the bay line and picking it up again: on open floor
+                #  the ball rolls away at the slightest touch - so it is only ever let go inside the bay)
+                lined_up = cur.target == 'large_sphere' and cur.approach_heading is not None and \
+                    abs(wrap(cur.approach_heading - self.bay.heading)) < 0.2
+                self.current = DeliverController(self.todo[0], self.bay, lined_up=lined_up)
             elif isinstance(cur, CageReset):
                 self._fetch()
             else:
                 self.delivered.append(self.todo.pop(0))
-                self._leg = 1
                 self._next()
         elif cur.state == FAILED:
-            if isinstance(cur, (DeliverController, Reposition)) and cur.lost:
-                self._leg = 1
+            if isinstance(cur, DeliverController) and cur.lost:
                 n = self._tries.get(self.target, 0) + 1
                 self._tries[self.target] = n
                 if n <= self.retries:
@@ -1261,7 +1183,7 @@ class Mission:
                 else:
                     self.skipped.append(self.todo.pop(0))
                     self._next()
-            elif isinstance(cur, (DeliverController, CageReset, Reposition)):
+            elif isinstance(cur, (DeliverController, CageReset)):
                 self.state, self.message, self.current = FAILED, cur.message, None
             else:
                 self.skipped.append(self.todo.pop(0))
