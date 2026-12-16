@@ -26,7 +26,9 @@ Put this in your report and video: design changes driven by tests are evidence f
 | **Lite** (git history) | Low single boom; big sphere only pushed | Stable, but the big sphere couldn't be caged, and pushing it meant lining up perfectly |
 | **v3** (tag `v3-web-net`) | v1's tall boom, plus every stability fix, plus a **V-shaped "web net"** gate; autopilot fetch + deliver | The cage held, but: the bay estimate could creep away (objects left between pillars), the autopilot pushed the cylinder instead of caging it, fast turns flung the big sphere out, and there was no way to notice an empty cage |
 | **v4** (tag `v4`) | v3, plus SLAM pose, anchored bay, LiDAR seat check, cargo check with re-fetch, look-out search, home / bay commands, faster | Still tipped once (net pressing on a cylinder); the bay was still sometimes missed |
-| **v5** (now) | **pull-in cage** (net dropped in clear space beyond the object, then pulled in), **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | see Step 4 |
+| **v5** (tag `v5`) | **pull-in cage**, **LiDAR bay detection** + never release without walls on both sides, **IMU tilt guard** | Spheres sometimes rolled back out after release and were counted as delivered; a small sphere against a wall could not be caged |
+| **v6** (tag `v6`) | **check after every delivery** (camera must see it inside the bay, else go back for it), **wall approach** (object against a wall: come in along the wall), corners reported | - |
+| **v7** (now) | **click in RViz** (drive there / deliver that object); faster where it is safe (searching, driving empty, backing out); **turning with cargo** only checks where the cage swings + **stall watchdog** (v6 froze in a corner) | see Step 4 |
 
 Stability fixes kept from the testing: cheek plates close the V/wheel pocket; front casters sit at the corners; a 4 kg
 chassis keeps the centre of mass low; the gate is limited to 10 N (it can't lift the robot); the robot creeps forward
@@ -533,6 +535,68 @@ robot do it:
  spidey_console ──/autopilot/command (fetch_large | fetch_small | fetch_cylinder | cancel)──►  /cmd_vel, /web_cage/command
 ```
 
+**What changed in v7: speed, corners, slipping, and clicking in RViz**
+
+* **Faster where it is safe.** Searching turns at 0.7 rad/s (was 0.5). Driving with an empty cage: up to
+  0.45 m/s (was 0.30). Backing out of the bay: 0.30 (was 0.18). Into the bay: 0.18 (was 0.15). Two things stay
+  slow on purpose, because speed there costs deliveries: the last 0.35 m to an object (0.06 m/s: a faster V knocks
+  the spheres away before the net can close), and carrying (0.30 m/s, gentle turns with the big sphere).
+* **Frozen in a corner (v6 bug).** To turn on the spot with an object in the cage, v6 first backed up until
+  nothing at all was within the cage's reach. With a wall beside it and one behind it, it pushed backwards
+  against the wall for ever ("carrying it to the bay", not moving). Now:
+  * only the part of the floor the cage actually swings through counts (`turn_blocked`): turn the short way,
+    else the long way, else back up if the space behind is clear, else creep forward;
+  * a **stall watchdog** in every drive-to-point: told to move but not moving for 3 s, it wiggles free (an arc
+    backwards, an arc forwards, a turn, away from the nearest obstacle) and shows `stuck: wiggling free`.
+* **Tried and removed: re-seating a sliding sphere.** A test version watched the caged big sphere / cylinder
+  with the LiDAR and re-caged it if it seemed to slide sideways. In Gazebo it made things worse. Re-caging has to
+  lift the net, which is exactly when an object escapes. And when the cylinder is parked near a bay side wall,
+  the wall came into the LiDAR window and looked like "the cylinder slid", so the net opened inside the bay. Lesson:
+  a check that can fire falsely must not trigger an action that lets go of the object.
+
+* **"It let go of the small sphere for no reason" (fixed).** The small sphere's cargo check uses the camera,
+  but the camera looks over the V cradle (0.34 m tall) at a sphere only 0.2 m tall, so most of the time it
+  can't see it. v4–v7 treated "not seen for 1.5 s" as "lost" and stowed the net to go back for it, which dropped
+  a sphere that was still there. The tall cylinder is visible above the cradle, which is why it was delivered
+  fine. Now **a failed check never makes the robot let go**. The cargo line only says `NOT SEEN`, as
+  information. Only the camera seeing the object lying **away from the cage** counts as "it fell out", and every
+  delivery is still checked afterwards (`CHECK`).
+* **Tilt guard** now needs a steady lean (over 15° for 0.5 s, not one bump) and only stops the wheels. Lifting the
+  net would just drop the object.
+* **Wall detection** only looks at what is right behind the object (within 0.4 m of it), and it must be a straight
+  line. Scattered points or a pillar no longer start a wall line-up. Spread out both ways = a corner.
+
+**Clicking in RViz**
+
+* The autopilot remembers where the camera last saw each object (in the map frame) and draws it in RViz as a
+  see-through marker (display "Known objects").
+* **2D Goal Pose** (toolbar): click on the floor and drag the arrow. The robot drives there, round obstacles,
+  and faces the arrow. It gives up after 2 minutes if the spot can't be reached (e.g. inside a pillar).
+* **Publish Point** (toolbar): click on an object marker. The robot goes to 0.9 m short of where it was last
+  seen, finds it with the camera, cages it and delivers it to the bay, with all the usual checks. Clicking
+  anywhere else that RViz can pick (the SLAM map, a marker) just drives there. An object already in the bay is
+  refused.
+* Topics: `/goal_pose` (geometry_msgs/PoseStamped) and `/clicked_point` (geometry_msgs/PointStamped), both
+  standard RViz tools. The click is converted from RViz's fixed frame into the robot's pose frame with TF.
+  Any drive key in the console still stops it.
+
+**What changed in v6, and why:**
+
+* **Delivery is checked.** After letting go, the robot waits 1 s for the object to settle, backs out slowly,
+  then stops about 1 m in front of the bay and looks: the camera must see the object **inside** the bay
+  (state `CHECK`). If it is seen outside (a sphere that bounced off the back wall and rolled out), the mission
+  says `rolled out of the bay: going back for it` and fetches it again. If it can't be seen at all, it assumes
+  the object is hidden in the bay and carries on.
+* **Objects against a wall.** The net needs about 15 cm of floor beyond the object. When the LiDAR shows a wall
+  (or pillar) closer than 20 cm behind it, the robot no longer drives straight at it (where it got stuck on the
+  wall). It lines up 0.8 m back, **beside the wall and facing along it** (`WALL_LINEUP`), then drives in along the
+  wall (`WALL_IN`). The V's angled arm pushes the object off the wall towards the middle, and the net now drops on
+  the clear floor further along the wall. By hand: drive along the wall into it, then press `C`.
+* **Corners**: if neither direction along the wall is clear, the fetch stops with `jammed in a corner` instead of
+  ramming it. The mission skips that object. Drive the robot to push it out of the corner, then run it again.
+* **Go to bay** (`5`) stops 1.3 m in front of the opening, facing in, on purpose: it's the same line-up spot
+  that deliveries use before driving in.
+
 **What changed in v5, and why:**
 
 * **Pull-in cage** (`B` / `C`, and the autopilot): net up → boom out **15 cm past** the object → net down onto
@@ -548,8 +612,7 @@ robot do it:
   error in the map gets corrected.
 * **It never lets go outside the bay**: before releasing, the LiDAR must show a bay wall on **both** sides.
   If not, it backs out, lines up again (twice at most), and otherwise stops **with the object still caged**.
-* **Tilt guard**: an IMU on the chassis. Leaning past 12° → the autopilot stops, the net lifts, and the
-  console stops driving and shows `TILT`.
+* **Tilt guard**: an IMU on the chassis. Leaning past the limit → the autopilot stops and the console shows `TILT` (v7: 15° for 0.5 s, wheels only).
 * **Objects in corners**: the pull-in cage needs about 15 cm of floor beyond the object for the net. If the object is
   jammed right against a wall, it can't be caged in place. Nudge it out with a short push first, or let the
   autopilot's cage attempt fail and take over.
@@ -639,7 +702,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 60 passed
+python3 -m pytest test -q                     # 72 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
@@ -669,7 +732,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 git add bay_pusher/ test/ launch/ config/ urdf/ setup.py package.xml docs/step_by_step.md
-git commit -m "v5: pull-in cage, LiDAR bay detection + release check, IMU tilt guard"
+git commit -m "v7: corner-freeze fix, stall watchdog, faster when empty, click in RViz"
 git push
 ```
 
@@ -718,37 +781,25 @@ git push
 
 ---
 
-## Step 6 - save every version in git (tags)
+## Step 6 - mark versions in git (tags)
 
-A **tag** is a permanent name for one commit, like a bookmark. `tools/save_versions.sh` rebuilds each version
-from its zip and makes one commit plus one tag per version, so the history shows how the design evolved:
+A **tag** is a permanent name for one commit, like a bookmark. Tag each version on the commit where it really
+landed, so the history shows how the design evolved:
 
 | Tag | Version |
 |---|---|
-| `v1-tall-webslinger` | the first tall robot (from your branch `backup/tall-webslinger`) |
-| `v2-lite` | Webslinger Lite |
-| `v2.1-lite-autopilot` | Lite + camera + fetch autopilot + SLAM launch |
-| `v3-web-net` | tall boom + V-shaped web net + deliver autopilot |
-| `v4` | SLAM pose, cargo check, look-outs, home / bay |
-| `v5` | this version: pull-in cage, LiDAR bay detection, tilt guard |
+| `v1-tall-webslinger` | the first tall robot (branch `backup/tall-webslinger`) |
+| `v5` | pull-in cage, LiDAR bay detection, tilt guard |
+| `v6` | delivery check, wall approach |
+| `v7` | corner fix, faster when empty, click in RViz |
+
+The Lite / web-net / v4 stages in between are described in the design history table above.
 
 ```bash
-cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-git add -A && git commit -m "Work in progress"          # only if git status shows changes
-cp tools/save_versions.sh /tmp/ && bash /tmp/save_versions.sh /mnt/c/Users/aksra/Downloads
-git push origin main --tags
-```
-
-The zips must still be in Downloads: `webslinger_lite_v1.zip`, `webslinger_lite_v2_autopilot.zip`,
-`webslinger_v3.zip`, `webslinger_v4.zip`, `webslinger_v5.zip` (any `(1)` copies are fine: the newest one is used).
-
-Look at an old version, then come back:
-
-```bash
-git tag                         # list them
-git checkout v2-lite            # the files now ARE that version (build + run it if you like)
+git tag -a v6 -m "v6: delivery check, wall approach"     # tags the commit you are on
+git push origin --tags
+git checkout v5                 # look at an old version (the files now ARE that version)
 git checkout main               # back to the latest
 ```
 
-On GitHub they appear under **Tags** (next to the branch menu). This is the "more sophisticated features in git"
-that the excellent band mentions. Say so in the README.
+On GitHub they appear under **Tags** (next to the branch menu).
