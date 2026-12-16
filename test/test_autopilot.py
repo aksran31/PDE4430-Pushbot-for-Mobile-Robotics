@@ -13,8 +13,9 @@ import math
 import pytest
 
 from bay_pusher.autopilot import (DONE, FAILED, SEAT_X, Bay, DeliverController, FetchController, GoPlace,
-                                  Mission, TILT_LIMIT, avoid, cargo_present, seated_by_lidar, tilt_angle,
-                                  to_robot, world_to_map, wrap)
+                                  Mission, TILT_LIMIT, avoid, cargo_present, pick_clicked_object,
+                                  rear_blocked, seated_by_lidar, standoff, tilt_angle, to_robot, turn_blocked,
+                                  world_to_map, wrap)
 
 # ---- the arena in the odom frame -------------------------------------------------------------
 PILLARS = [(3.8, 1.5, 0.15), (1.1, -1.0, 0.25), (3.6, -1.8, 0.10), (1.8, 1.2, 0.175), (3.2, 2.6, 0.20),
@@ -37,8 +38,10 @@ def seg_dist(px, py, x0, y0, x1, y1):
 
 
 class Arena:
-    def __init__(self, objects=None, pillars=PILLARS, camera_range=8.0):
+    def __init__(self, objects=None, pillars=PILLARS, camera_range=8.0, solid=False):
         self.camera_range = camera_range
+        self.solid = solid             # walls really stop the robot (instead of only being recorded as hits)
+        self.drift = 0.0               # sideways slide of the caged object in the cage (m)
         self.pose = [0.0, 0.0, 0.0]
         self.obj = {k: list(v) for k, v in (objects or OBJECTS).items()}
         self.pillars = pillars
@@ -75,15 +78,41 @@ class Arena:
                 out.append((rx, ry))
         return out
 
+    def net_hits_wall(self, name):
+        """The net goes out 15 cm beyond the object: is a wall or pillar in the way?"""
+        x, y, yaw = self.pose
+        c, s = math.cos(yaw), math.sin(yaw)
+        far = self.rel(self.obj[name])[0] + RAD[name]
+        for k in range(9):
+            fx = far + 0.15 * k / 8
+            for ly in (-0.2, 0.0, 0.2):
+                px, py = x + c * fx - s * ly, y + s * fx + c * ly
+                if any(seg_dist(px, py, *w) < 0.03 for w in WALLS) or \
+                        any(math.hypot(px - qx, py - qy) < qr + 0.03 for qx, qy, qr in self.pillars):
+                    return True
+        return False
+
     # physics -----------------------------------------------------------------------------------
     def command(self, cmd, t):
         if cmd:
             self._pending = (cmd, t)
 
+    def blocked_at(self, x, y, yaw):
+        """Would the robot (or its caged object) overlap a wall / pillar at this pose?"""
+        bodies = [(x, y, 0.24)]
+        if self.caged:
+            sx, dy = SEAT_X[self.caged], self.drift
+            bodies.append((x + math.cos(yaw) * sx - math.sin(yaw) * dy, y + math.sin(yaw) * sx + math.cos(yaw) * dy,
+                           RAD[self.caged]))
+        return any(seg_dist(bx, by, *w) < br - 0.01 for bx, by, br in bodies for w in WALLS) or \
+            any(math.hypot(bx - px, by - py) < br + pr - 0.01 for bx, by, br in bodies for px, py, pr in self.pillars)
+
     def move(self, lin, ang, dt, t):
         x, y, yaw = self.pose
         yaw += ang * dt
         x, y = x + lin * math.cos(yaw) * dt, y + lin * math.sin(yaw) * dt
+        if self.solid and self.blocked_at(x, y, yaw):
+            x, y, yaw = self.pose                      # a wall stops it: the wheels spin, nothing moves
         self.pose = [x, y, yaw]
         c, s = math.cos(yaw), math.sin(yaw)
         # cage actions take a moment
@@ -94,9 +123,14 @@ class Arena:
                 # pull-in cage: the net drops up to 15 cm beyond the seat and draws the object into the V
                 near = [n for n, p in self.obj.items() if abs(self.rel(p)[1]) < 0.15
                         and -0.03 < self.rel(p)[0] - SEAT_X[n] < 0.15]
-                self.caged = near[0] if near else None
-                self.cage_state = ('CAGED_LARGE | done' if cmd == 'cage_large' else 'CAGED_SMALL | done') \
-                    if near else 'BLOCKED | net blocked'
+                if near and self.net_hits_wall(near[0]):
+                    self.caged, self.cage_state = None, 'STUCK | the boom hit something'
+                    near = []
+                else:
+                    self.caged = near[0] if near else None
+                    self.drift = 0.0                   # the pull-in centres it
+                    self.cage_state = ('CAGED_LARGE | done' if cmd == 'cage_large' else 'CAGED_SMALL | done') \
+                        if near else 'BLOCKED | net blocked'
             elif cmd == 'release':
                 self.caged, self.cage_state = None, 'OPEN | done'
             elif cmd == 'stow':
@@ -104,7 +138,7 @@ class Arena:
         for name, p in self.obj.items():
             rx, ry = self.rel(p)
             if name == self.caged or (rx < SEAT_X[name] and rx > 0 and abs(ry) < 0.22):
-                rx, ry = SEAT_X[name], (0.0 if name == self.caged else ry * 0.9)    # pushed by the V
+                rx, ry = SEAT_X[name], (self.drift if name == self.caged else ry * 0.9)    # pushed by the V
                 self.obj[name] = [x + c * rx - s * ry, y + s * rx + c * ry]
         # collisions: robot body (circle 0.24 m) and the caged object against pillars and walls
         bodies = [(x, y, 0.24)]
@@ -125,7 +159,7 @@ def run(controller, arena, seconds, dt=0.05, event=None):
         for name, rel in arena.camera().items():
             if isinstance(controller, Mission):
                 controller.observe_object(name, tuple(arena.pose), rel, t)
-            elif isinstance(controller, FetchController) and name == controller.target:
+            elif isinstance(controller, (FetchController, DeliverController)) and name == controller.target:
                 controller.observe(tuple(arena.pose), rel, t)
         points = arena.lidar()
         cargo = ''
@@ -247,7 +281,9 @@ def test_lost_cargo_is_detected_and_fetched_again():
     def drop_on_the_way(a, m, t):                    # half way to the bay the big sphere falls out
         if not dropped['done'] and m.carrying == 'large_sphere' and a.pose[1] > -1.0:
             dropped['done'] = True
-            a.caged, a.obj['large_sphere'] = None, [a.pose[0] - 0.8, a.pose[1] - 0.6]
+            # it rolls off to the side, where the camera can see it (not seeing it is NOT enough to give up)
+            x, y, yaw = a.pose
+            a.caged, a.obj['large_sphere'] = None, [x + 1.4 * math.cos(yaw + 0.4), y + 1.4 * math.sin(yaw + 0.4)]
     mission = Mission(['large_sphere'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
     run(mission, arena, 1500, event=drop_on_the_way)
     assert dropped['done']
@@ -310,6 +346,141 @@ def test_never_releases_outside_the_bay():
     run(ctl, arena, 400)
     assert ctl.state == FAILED and 'not releasing' in ctl.message
     assert arena.caged == 'small_sphere'             # still in the cage, not dumped somewhere
+
+
+def test_small_sphere_against_a_wall_is_caged_by_coming_in_along_the_wall():
+    arena = Arena(objects={'small_sphere': (2.5, 3.84)})       # touching the arena wall (y = 3.95)
+    arena.pose = [2.5, 2.4, math.pi / 2]                        # facing it, straight at the wall
+    ctl = FetchController('small_sphere')
+    states = set()
+    run(ctl, arena, 200, event=lambda a, c, t: states.add(c.state))
+    assert 'WALL_IN' in states
+    assert ctl.state == DONE, ctl.message
+    assert arena.caged == 'small_sphere' and not arena.hits, arena.hits[:3]
+
+
+def test_cylinder_against_a_wall_too():
+    arena = Arena(objects={'cylinder': (-1.24, -1.5)})          # touching the back wall (x = -1.35)
+    arena.pose = [0.2, -1.5, math.pi]
+    ctl = FetchController('cylinder')
+    run(ctl, arena, 200)
+    assert ctl.state == DONE, ctl.message
+    assert arena.caged == 'cylinder' and not arena.hits, arena.hits[:3]
+
+
+def test_head_on_at_a_wall_would_have_failed():
+    # the stricter arena really blocks the net at a wall (so the test above means something)
+    arena = Arena(objects={'small_sphere': (2.5, 3.84)})
+    arena.pose = [2.5, 3.84 - SEAT_X['small_sphere'], math.pi / 2]
+    arena.command('cage_small', 0.0)
+    arena.move(0.0, 0.0, 0.05, 2.0)
+    assert arena.cage_state.startswith('STUCK')
+
+
+def test_object_jammed_in_a_corner_is_reported_not_rammed():
+    arena = Arena(objects={'small_sphere': (6.43, 3.83)})       # corner of two arena walls
+    arena.pose = [5.4, 2.8, math.atan2(1.03, 1.03)]
+    ctl = FetchController('small_sphere')
+    run(ctl, arena, 200)
+    assert ctl.state == FAILED and 'corner' in ctl.message
+    assert not arena.hits
+
+
+def test_sphere_that_rolls_back_out_of_the_bay_is_fetched_again():
+    arena = Arena()
+    rolled = {'done': False}
+
+    def roll_out(a, m, t):                           # just after release, the small sphere rolls out
+        cur = m.current
+        if not rolled['done'] and isinstance(cur, DeliverController) and cur.target == 'small_sphere' \
+                and cur.state == 'EXIT':
+            rolled['done'] = True
+            a.obj['small_sphere'] = [4.0, 0.6]     # in front of the opening
+    mission = Mission(['small_sphere'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
+    run(mission, arena, 1500, event=roll_out)
+    assert rolled['done']
+    assert mission.state == DONE and mission.delivered == ['small_sphere'], (mission.phase, mission.message)
+    assert in_bay(arena.obj['small_sphere'], 0.10) and not arena.hits, arena.hits[:3]
+
+
+def test_click_picks_the_nearest_remembered_object_or_the_floor():
+    known = {'large_sphere': (2.0, 1.0), 'small_sphere': (2.3, 1.0)}
+    assert pick_clicked_object((2.05, 1.1), known) == 'large_sphere'
+    assert pick_clicked_object((2.28, 0.95), known) == 'small_sphere'
+    assert pick_clicked_object((0.0, 0.0), known) is None                 # the floor -> just go there
+    assert standoff((0, 0, 0), (3.0, 4.0), 1.0) == pytest.approx((2.4, 3.2))
+
+
+def test_clicked_object_out_of_camera_range_is_found_and_delivered():
+    # short-sighted camera: from the start the cylinder cannot be seen, but the click says where it was
+    arena = Arena(camera_range=2.5)
+    mission = Mission(['cylinder'], Bay.from_world(**BAY), hint=(5.1, 2.5))   # no look-outs at all
+    states = []
+    run(mission, arena, 1500, event=lambda a, m, t: states.append(m.phase))
+    assert any('ROAM' in p for p in states[:5])                    # went straight towards the click
+    assert mission.state == DONE and mission.delivered == ['cylinder'], (mission.phase, mission.message)
+    assert in_bay(arena.obj['cylinder'], 0.10) and not arena.hits, arena.hits[:3]
+
+
+def test_clicked_floor_point_is_reached_and_an_unreachable_one_gives_up():
+    arena = Arena()
+    go = GoPlace('clicked point', (2.6, 1.8), None)
+    run(go, arena, 120)
+    assert go.state == DONE and math.dist(arena.pose[:2], (2.6, 1.8)) < 0.15 and not arena.hits
+    stuck = GoPlace('clicked point', (1.1, -1.0), None, timeout=30.0)      # inside a pillar
+    run(stuck, Arena(), 60)
+    assert stuck.state == FAILED
+
+
+def test_turn_check_only_looks_where_the_cage_will_swing():
+    carry = SEAT_X['large_sphere'] + 0.30
+    wall_on_right = [(x / 10, -0.45) for x in range(-3, 9)]
+    assert not turn_blocked(wall_on_right, carry, math.pi / 2)          # turning left, away from it: fine
+    assert turn_blocked(wall_on_right, carry, -math.pi / 2)             # turning right, into it: no
+    assert rear_blocked([(-0.3, 0.0)]) and not rear_blocked([(0.5, 0.0)])
+
+
+def test_boxed_in_corner_with_the_big_sphere_still_gets_to_the_bay():
+    # v6 froze here: backing up "to make room for the turn" against the wall behind, for ever
+    arena = Arena(objects={'large_sphere': (0, 0)}, solid=True)
+    arena.pose = [-1.0, 3.70, -math.pi / 2]                  # tail against the north wall, west wall on its right
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    arena.obj['large_sphere'] = [-1.0, 3.70 - SEAT_X['large_sphere']]
+    assert not arena.blocked_at(*arena.pose)
+    from bay_pusher import autopilot as ap
+    old_style = any(math.hypot(px, py) < SEAT_X['large_sphere'] + 0.45 and px > -0.30 and
+                    not (0 < px < SEAT_X['large_sphere'] + 0.38 and abs(py) < 0.36) for px, py in arena.lidar())
+    assert old_style and rear_blocked(arena.lidar())         # v6: "sweep blocked" + can't back up = frozen
+    assert hasattr(ap, 'turn_blocked')
+    ctl = DeliverController('large_sphere', Bay.from_world(**BAY))
+    run(ctl, arena, 300)
+    assert ctl.state == DONE, (ctl.state, ctl.message, arena.pose)
+    assert in_bay(arena.obj['large_sphere'], 0.30)
+
+
+def test_never_lets_go_just_because_the_cargo_check_cannot_see_it():
+    # the camera can't see the small sphere behind the V cradle: "NOT SEEN" the whole way must not drop it
+    arena = Arena(objects={'small_sphere': (1.747, 0.3)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
+    ctl = DeliverController('small_sphere', Bay.from_world(**BAY))
+    t = 0.0
+    while t < 200 and ctl.state not in (DONE, FAILED):
+        lin, ang, cmd = ctl.step(tuple(arena.pose), t, arena.cage_state, arena.lidar(), 'NOT SEEN')
+        assert cmd != 'release' or ctl.state == 'RELEASE', ctl.state
+        arena.command(cmd, t)
+        arena.move(lin, ang, 0.05, t)
+        t += 0.05
+    assert ctl.state == DONE and in_bay(arena.obj['small_sphere'], 0.1), ctl.message
+
+
+def test_scattered_points_near_an_object_are_not_taken_for_a_wall():
+    from bay_pusher.autopilot import wall_behind
+    obj = (1.0, 0.0)
+    pillar = [(1.45 + 0.15 * math.cos(a), 0.35 + 0.15 * math.sin(a)) for a in [k * 0.3 for k in range(-6, 6)]]
+    assert wall_behind(obj, 0.10, pillar) is None
+    wall = [(1.15, y / 20) for y in range(-16, 17)]
+    assert wall_behind(obj, 0.10, wall) is not None
 
 
 def test_tilt_angle_from_the_imu():
