@@ -44,12 +44,6 @@ Visualization Manager:
       Topic:
         Value: /autopilot/known_objects
       Value: true
-    - Class: rviz_default_plugins/MarkerArray
-      Name: Bay estimate (where the robot thinks the bay is)
-      Namespaces: {}
-      Topic:
-        Value: /autopilot/bay_estimate
-      Value: true
     - Class: rviz_default_plugins/Map
       Name: SLAM map
       Topic:

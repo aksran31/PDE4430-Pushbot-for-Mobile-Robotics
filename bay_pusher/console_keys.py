@@ -23,7 +23,7 @@ handy for the small corrections the brief marks.
 """
 
 # (linear m/s, angular rad/s) per gear - slow is for lining up and seating objects in the V
-GEARS = ((0.10, 0.40), (0.22, 0.65), (0.35, 0.90))
+GEARS = ((0.15, 0.50), (0.30, 0.80), (0.50, 1.20))   # fast = the controller's 0.5 m/s limit
 CARRY_TURN_LIMIT = 0.45                 # rad/s while the big sphere is caged: faster turns can fling it out
 GEAR_NAMES = ('slow', 'normal', 'fast')
 

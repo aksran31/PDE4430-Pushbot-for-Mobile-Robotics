@@ -25,9 +25,16 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from std_msgs.msg import String
 
-from bay_pusher.console_keys import CARRY_TURN_LIMIT, GEARS, DriveKeys
+from bay_pusher.console_keys import CARRY_TURN_LIMIT, DriveKeys
 
 ARROWS = {'A': 'up', 'B': 'down', 'C': 'right', 'D': 'left'}   # terminal sends ESC [ A..D
+# what each key does, for the "last key" display
+KEY_NAMES = {'w': 'W forward', 'up': 'UP forward', 's': 'S back', 'down': 'DOWN back',
+             'a': 'A turn left', 'left': 'LEFT turn left', 'd': 'D turn right', 'right': 'RIGHT turn right',
+             'q': 'Q curve left', 'e': 'E curve right', ' ': 'SPACE stop', '+': '+ gear up', '=': '+ gear up',
+             '-': '- gear down', '_': '- gear down', 'c': 'C cage small', 'b': 'B cage BIG', 'r': 'R release',
+             't': 'T tuck', '1': '1 small sphere', '2': '2 big sphere', '3': '3 cylinder', '4': '4 all three',
+             '5': '5 go to bay', '0': '0 go home', 'x': 'X shuffle', 'z': 'Z restart'}
 HELP = """\
  WEBSLINGER CONSOLE
  DRIVE  (hold to move, let go to stop)
@@ -59,8 +66,9 @@ class SpideyConsole(Node):
         super().__init__('spidey_console')
         self.declare_parameter('hold_timeout', 0.6)   # s: raise it if the robot stutters while a key is held
         self.keys = DriveKeys(hold_timeout=self.get_parameter('hold_timeout').value)
-        self.lin = self.ang = 0.0              # what THIS console is commanding
-        self.odom_lin = self.odom_ang = 0.0    # what the robot is actually doing (whoever drives)
+        self.lin = self.ang = 0.0              # what this console is commanding
+        self.odom_lin = self.odom_ang = 0.0    # what the robot is actually doing (from /odom)
+        self.last_key = '-'
         self.cage_state = 'waiting for /web_cage/state ...'
         self.auto_state = 'waiting for /autopilot/state ...'
         self.cargo = ''
@@ -70,11 +78,11 @@ class SpideyConsole(Node):
         latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(String, '/web_cage/state', self.on_state, latched)
         self.create_subscription(String, '/autopilot/state', self.on_auto_state, latched)
-        self.create_subscription(Odometry, '/odom', self.on_odom, 10)
-        self._shown_speed = (0.0, 0.0)
         self.create_subscription(String, '/webslinger/cargo', self.on_cargo, latched)
+        self.create_subscription(Odometry, '/odom', self.on_odom, 10)
         # Always publishing also feeds diff_drive_controller's 0.5 s safety timeout
         self.create_timer(0.05, self.publish_twist)
+        self.create_timer(0.25, self.show)      # keeps the robot's real speed on screen up to date
 
     @staticmethod
     def wall_time():
@@ -86,6 +94,10 @@ class SpideyConsole(Node):
         if not msg.data.startswith('MOVING'):     # cage finished (or failed): stop the assist creep
             self.keys.end_creep()
         self.show()
+
+    def on_odom(self, msg):
+        self.odom_lin = msg.twist.twist.linear.x
+        self.odom_ang = msg.twist.twist.angular.z
 
     def on_cargo(self, msg):
         self.cargo = msg.data
@@ -116,32 +128,18 @@ class SpideyConsole(Node):
             self.lin, self.ang = lin, ang
             self.show()
 
-    def on_odom(self, msg):
-        """The robot's real speed (from the wheels), shown whoever is driving - you or the autopilot."""
-        self.odom_lin, self.odom_ang = msg.twist.twist.linear.x, msg.twist.twist.angular.z
-        shown = (round(self.odom_lin, 2), round(self.odom_ang, 2))
-        if shown != self._shown_speed:            # redraw only when the shown numbers change
-            self._shown_speed = shown
-            self.show()
-
-    def send_gear(self):
-        """The autopilot uses the same gear for driving with an empty cage."""
-        self.auto_pub.publish(String(data='gear_' + self.keys.gear_name))
-
     def on_key(self, key):
+        k = key.lower() if len(key) == 1 else key
+        self.last_key = KEY_NAMES.get(k, f'{key!r} (not used)')
         if self.autopilot_driving and self.keys.takes_control(key):
             self.auto_pub.publish(String(data='cancel'))
             self.auto_state = 'CANCELLED | driver took over'
-        gear_before = self.keys.gear
         cmd = self.keys.press(key, self.wall_time())
-        if self.keys.gear != gear_before:
-            self.send_gear()
         if cmd == 'tool:shuffle':
             self.shuffle()
         elif cmd == 'tool:restart':
             self.restart()
         elif cmd and cmd.startswith('auto:'):
-            self.send_gear()                       # make sure the autopilot has the current gear
             self.auto_pub.publish(String(data=cmd[5:]))
         elif cmd:
             self.cage_pub.publish(String(data=cmd))
@@ -185,9 +183,8 @@ class SpideyConsole(Node):
         """Redraw the two status lines IN PLACE under the help text (nothing scrolls away)."""
         width = max(20, shutil.get_terminal_size((80, 24)).columns - 1)
         gear = 'CREEP' if self.keys.creeping else self.keys.gear_name
-        top = GEARS[self.keys.gear][0]
-        drive = (f'  [{gear} <={top:.2f} m/s]  robot {self.odom_lin:+.2f} m/s  turn {self.odom_ang:+.2f} rad/s'
-                 f'   (keys {self.lin:+.2f})')
+        drive = (f'  [{gear}]  key: {self.last_key:<16}  robot {self.odom_lin:+.2f} m/s  '
+                 f'turn {self.odom_ang:+.2f} rad/s')
         cargo = f'  [cargo {self.cargo}]' if self.cargo and not self.cargo.startswith('EMPTY') else ''
         cage = f'  cage: {self.cage_state}{cargo}'
         auto = f'  auto: {self.auto_state}'

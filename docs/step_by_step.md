@@ -412,7 +412,7 @@ Keeping the logic in plain-Python files with no ROS imports is deliberate: you c
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
 unzip -o /mnt/c/Users/aksra/Downloads/step3_webslinger.zip
-python3 -m pytest test/ -v                 # 99 passed  (sudo apt install python3-pytest if missing)
+python3 -m pytest test/ -v                 # 15 passed  (sudo apt install python3-pytest if missing)
 
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
@@ -591,88 +591,6 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   wings are back to 4 N·m (~13 N at the tip, well under the ~27 N that would tip the robot).
 * **Slow simulation.** Gazebo ran at ~15 % of real time in WSL (software rendering of the camera and LiDAR). The
   camera now renders 10 images/s instead of 15. The autopilot doesn't need more.
-* **The big sphere went straight through the robot (fixed).** The net, wings and cradle arms had 1.2–1.5 cm thick
-  collision plates. Pressed hard into one (pull-in, wings), the 1 kg ball could sink past the plate's middle, and
-  the physics engine then pushed it out the *far* side ("tunnelling"). The collision plates are now 3 cm thick,
-  thickened **away** from the object, so the object-side faces and all clearances are unchanged (footprint check:
-  net 11–12 mm, wings 8 mm, as before). The visuals stay thin. Stowed footprint 0.429 × 0.478 m, still inside 0.5 m.
-* **It circled the big sphere for minutes (fixed, from a screen recording).** While lining up behind the big sphere,
-  the target point was re-aimed at every new camera sighting. In Gazebo the robot brushed the sphere going round
-  it, the sphere moved, the point moved, and the robot went round again (4½ minutes in the video). The give-up
-  timer was 90 *simulated* seconds, which at Gazebo's ~20 % speed is 7+ real minutes. Now:
-  * the line-up point is fixed when it is planned, 1.0 m behind the sphere (more room to go round);
-  * on arrival, if the camera says the sphere moved more than 20 cm, it re-plans (at most twice);
-  * it gives up after 30 s and comes in directly.
-
-  The test arena now lets the robot body push loose objects, as Gazebo does.
-* **"It didn't recognise the bay" (cause found).** In the same long session SLAM had lost track of the robot's
-  position: the console said `at the bay entrance` while the robot stood elsewhere. Circling and bumping a big
-  sphere beside the robot (it fills the LiDAR's view and moves) is hard on SLAM. The release check did its job:
-  `no bay walls beside me`, so it never let go outside the bay. **Relaunch between test runs.** `Z` drives home
-  but does not reset SLAM.
-* **Speed gear for the autopilot, real speed on the console.** The console's speed line used to show only what
-  the *console* was commanding (0.00 whenever the autopilot drove), and `+`/`-` only changed manual driving.
-  Now it shows the robot's actual speed from `/odom`, and the gear is sent to the autopilot too: ×0.6 / 1 / 1.4
-  for everything done with an empty cage, capped at the wheel controller's 0.5 m/s. The last 0.35 m to an
-  object and carrying stay slow in every gear. In the simulated arena, fast gear delivers all three ~19 %
-  quicker, with the same reliability (26/30 random layouts). Under WSL the biggest speed-up is
-  `gui:=false` (no Gazebo window; RViz still shows everything).
-* **The robot parked behind the bay with the cylinder (`cannot confirm the bay walls - not releasing it`).** The
-  release check worked, but the robot's idea of where the bay is was over a metre off. Two changes:
-  * the LiDAR wall match may now turn the bay's direction by at most 3.4° from the map (its position was already
-    capped at 0.4 m; the direction wasn't). In a test with lopsided scans the old code settled at ~2°, so
-    this is insurance, not a proven cause;
-  * RViz now draws where the robot thinks the bay is (`/autopilot/bay_estimate`: orange walls, yellow opening,
-    arrow from the "bay entrance"). If the outline sits on the SLAM map's bay, the estimate is fine. If the SLAM
-    map itself looks wrong (doubled or bent walls), SLAM lost track: relaunch.
-* **The big sphere scraped off on a bay wall end, and the robot didn't notice (fixed).** The 0.6 m sphere (wings
-  0.74 m) has only ~13 cm to spare on each side of the 1.0 m opening. A few cm off-centre and the wall end pushes
-  it out sideways while the robot drives on, then "releases" an empty cage. Now:
-  * just before the sphere reaches the opening it must be within 6 cm of the lane centre, else the robot backs
-    out to the staging point and lines up again (at most twice);
-  * if the LiDAR saw the big sphere / cylinder in the cage and then stops seeing it for 2 s, it has fallen out:
-    the robot stops and the mission goes back for it.
-* **"It doesn't know where the bay is" (several runs) - found by its shape now.** In long sessions the robot's own
-  position estimate went wrong (SLAM lost track after bumping and scraping), so it carried objects to "the bay"
-  in the middle of the arena, or behind it. The bay estimate itself was anchored to the map, which is no help when
-  the robot doesn't know where it is on the map. Now, at the staging point, the LiDAR must see all three bay walls
-  where expected. If not, the robot searches the whole scan for the bay's U shape (two parallel walls 1.1 m apart
-  plus a back wall; nothing else in the arena looks like that), any position within 3.5 m and any direction,
-  coarse then fine, and takes the bay from what it *sees*. No clear U → it stops: `I have lost track of where I
-  am`, object still caged. Test arena with a wrong pose (0.6 m, 15°): 9 of 10 random layouts delivered, against
-  0 of 10 before.
-* **Rebuilt on the last version that worked (commit e28eb97), keeping only the fixes that matter.** The later
-  versions had grown a check that misfired in Gazebo: "at the staging point the LiDAR must see all three bay
-  walls". But a caged big sphere or cylinder blocks the LiDAR's view straight ahead (a cone of about ±18–32°),
-  exactly where the bay is from there. So the robot wrongly decided it was lost and went searching. The test
-  arena's LiDAR used to see *through* objects, which is why the tests never caught it. Now it returns only the
-  nearest thing in each 0.5° direction, like the real sensor, and the check runs only for the small sphere
-  (below the scan plane). Kept from after e28eb97:
-  * shuffle / restart keys; real speed on the console; speed gear for the autopilot (empty cage only);
-  * line-up behind the big sphere: fixed target, re-plan if bumped, give up after 30 s (no circling);
-  * LiDAR slip detection; big sphere centred at the opening (10 cm, at most 2 re-line-ups, then carries on);
-  * bay direction anchored to the map; bay outline in RViz;
-  * bay-shape search when the release check fails (and at the staging point for the small sphere);
-  * stricter release check: two real walls (lines ≥ 0.4 m) the bay's width apart.
-
-  The robot model (URDF) and the cage sequencer are exactly as in e28eb97.
-* **v9b: search and approach.**
-  * **Not giving up too early:** a failed fetch used to skip the object for good. Now: 2 tries, then the other
-    objects first, then 2 more tries (4 in all) before "not found".
-  * **Already in the bay = delivered:** in one random layout the small sphere had been pushed into the bay by
-    accident. The robot never fetches from inside the bay, so it searched the arena 4 times and reported it
-    "not found". Seen inside the bay, it now counts as delivered.
-  * **Big sphere pushed instead of caged:** a 1 kg ball keeps rolling if it is bumped. The drive-in behind it now
-    keeps tracking it with the camera until 0.7 m away, creeps the last 20 cm at 5 cm/s, and no longer drives
-    4 cm past the seated point on purpose. The route to the line-up point goes round the sphere via a waypoint
-    1 m to the side if the straight way would pass within 0.75 m of it.
-* **v10: back to e28eb97's bay logic.** In Gazebo the later bay-shape search and its extra checks could latch onto
-  the wrong shape and send the robot "lining up again" away from the bay. v10 finds, enters and checks the bay
-  exactly as e28eb97 did. It keeps only separate fixes: line-up without circling (fixed target, 30 s), search
-  retries (2 tries, the others, 2 more) and already-in-bay = delivered, LiDAR slip detection, speed gear and
-  console speed, `X`/`Z`, bay outline in RViz, the bay's direction anchored to the map, and the stricter release
-  check (two real walls the bay's width apart). From the last video: with something caged, the stall rescue now
-  only reverses (straight, then a gentle curve). The forward arcs and spins could shake the big sphere loose.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
@@ -852,7 +770,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 99 passed
+python3 -m pytest test -q                     # 88 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
@@ -954,3 +872,10 @@ git checkout main               # back to the latest
 ```
 
 On GitHub they appear under **Tags** (next to the branch menu).
+
+* **v11: back to the "successful retaining" version (e28eb97).** The later changes made the big-sphere pickup
+  worse, so the robot model, cage and autopilot are back to e28eb97 exactly. On top of it: the `X` shuffle /
+  `Z` restart keys, the console showing the last key and the robot's real speed from `/odom`, faster teleop
+  gears (fast = 0.5 m/s, the controller's limit), and empty-handed autopilot travel at 0.5 m/s. Approaching,
+  caging and carrying speeds are unchanged.
+

@@ -56,7 +56,6 @@ Useful launch options:
 | `slam:=false` | `true` | no SLAM; the autopilot uses wheel odometry |
 | `rviz:=false` | `true` | no RViz window |
 | `render_engine:=ogre2` | `ogre` | nicer rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
-| `gui:=false` | `true` | no Gazebo window (RViz still shows everything): the simulation runs faster under WSL |
 | `spawn_objects:=false` | `true` | empty arena (e.g. for a clean SLAM map) |
 
 ---
@@ -154,14 +153,13 @@ the small sphere is red and the large sphere is blue.
 | `/web_cage/state` | std_msgs/String (latched) | web_cage → console, auto_pilot | e.g. `CAGED_LARGE \| done, side wings closed` |
 | `/cage_controller/commands` | std_msgs/Float64MultiArray | web_cage → cage_controller | [boom_1, boom_2, gate] targets (m) |
 | `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | [wing_left, wing_right] angles (rad) |
-| `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget`, `gear_slow/normal/fast` |
+| `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget` |
 | `/autopilot/state` | std_msgs/String (latched) | auto_pilot → console | e.g. `RUNNING deliver large_sphere: ENTER \| ...` |
 | `/webslinger/large_sphere`, `/small_sphere`, `/cylinder` | geometry_msgs/PointStamped | object_detector → auto_pilot | object centre (robot frame) |
 | `/webslinger/bay_strip` | geometry_msgs/PoseStamped | object_detector → auto_pilot | yellow strip centre + direction |
 | `/webslinger/cargo_visible` | std_msgs/String | object_detector → auto_pilot | objects seen where a caged one would be |
 | `/webslinger/cargo` | std_msgs/String (latched) | auto_pilot → console | `OK large_sphere` / `NOT SEEN …` / `EMPTY` |
 | `/webslinger/markers`, `/autopilot/known_objects` | visualization_msgs/MarkerArray | → RViz | detections; where each object was last seen |
-| `/autopilot/bay_estimate` | visualization_msgs/MarkerArray | auto_pilot → RViz | where the robot thinks the bay is |
 | `/webslinger/debug_image` | sensor_msgs/Image | object_detector → RViz | camera image with boxes and distances |
 | `/scan_filtered` | sensor_msgs/LaserScan | scan_filter → slam_toolbox | scan without the robot's own cage |
 | `/goal_pose`, `/clicked_point` | PoseStamped / PointStamped | RViz → auto_pilot | click goals |
@@ -225,22 +223,17 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 * **The bay** comes from three sources:
   1. its fixed position in the static map (`config/params.yaml`, from the world README), like a prebuilt map;
   2. the **yellow strip**, seen whole by the camera, nudges the estimate (capped at 0.25 m);
-  3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m
-     and 3.4° from the map). This also works when a caged sphere blocks the camera.
-
-
-  RViz draws the current estimate (orange walls, yellow opening, arrow from the "bay entrance"). If it doesn't sit
-  on the SLAM map's bay, the robot's idea of the bay, or of its own position, is off.
+  3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m).
+     This also works when a caged sphere blocks the camera.
 
 ### Behaviours (state machines in `autopilot.py`)
 * **Fetch:**
   * `SEARCH` (turn on the spot) → `ROAM` (drive to look-out points) → `TURN` → `APPROACH` (steer at the object,
     LiDAR obstacle avoidance with committed detours) → `COMMIT` (last 0.35 m slowly, LiDAR checks the
     object is seated) → `CAGE` → `VERIFY`.
-  * **Big sphere:** the robot first lines up 1 m behind it, facing a point on the bay's centre line that it can reach
+  * **Big sphere:** the robot first lines up 0.8 m behind it, facing a point on the bay's centre line that it can reach
     in a straight line (chosen with the LiDAR to avoid pillars). After caging it drives off straight instead of
-    swinging the sphere round. The line-up point is fixed when planned. If the sphere was bumped meanwhile it
-    re-plans (at most twice), and after 30 s it gives up and comes in directly.
+    swinging the sphere round.
   * **Object against a wall:** the net needs clear floor behind the object, so the robot comes in *along* the wall,
     and the V pushes the object off it. In a corner it reports that it can't, rather than ramming it.
   * **Off-centre object:** the camera takes a last look before the net drops. If the object is more than 8 cm
@@ -248,18 +241,18 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 * **Deliver:**
   1. `STAGE`: drive to 1.3 m in front of the opening, in this object's parking lane.
   2. `ENTER`: drive straight in.
-  3. Before releasing, the LiDAR must show two real bay walls (lines at least 0.4 m long, the bay's width apart),
-     one on each side, or it backs out and lines up again.
+  3. Before releasing, the LiDAR must show bay walls on **both** sides, or it backs out and lines up again.
   4. `RELEASE`: the net first moves 8 cm off the object, then lifts.
   5. `EXIT`: back out.
   6. `CHECK`: the camera must see the object **inside** the bay; if it rolled out, go back for it.
   7. `TUCK`.
 * **Parking:** the big sphere goes first, to the back centre; the small objects go to the front corners, so
   nothing blocks anything else.
-* **Mission (`4`):** all three in turn. An object that can't be fetched (not found, net blocked) gets 2 tries; then
-  the others are done first and it gets 2 more before it is reported as not found. An object seen already inside
-  the bay counts as delivered. One that is lost on the way is fetched again (at most twice).
+* **Mission (`4`):** all three in turn; an object that can't be found is skipped, and one that is lost is
+  fetched again (at most twice).
 * **Go-to:** home, bay entrance, or any clicked point, with obstacle avoidance and a stall watchdog.
+* **Speed:** empty-handed travel (searching around, go-to) runs at the controller's 0.5 m/s limit. Approaching,
+  lining up, caging and carrying keep their own slower speeds, because those are what keep the sphere in the cage.
 
 ---
 
@@ -270,11 +263,9 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | Stall / timeout on every cage step | web_cage | net blocked while dropping → lift it (never press down on an object); boom stalled → hold position |
 | Net never dropped on an off-centre object | auto_pilot | re-aims instead |
 | Only positive evidence makes the robot let go | auto_pilot | a check that merely *can't see* the object never releases it; the LiDAR overrules a misjudged camera reading for the big sphere/cylinder |
-| Slip detection | auto_pilot | big sphere / cylinder: the LiDAR saw it in the cage and then not for 2 s → it fell out → go back for it |
-| Real walls before release | auto_pilot | each side wall a line ≥ 0.4 m long, the two 1.0 m apart (not the outside of one wall plus a pillar) |
 | Bay walls on both sides before release | auto_pilot | never releases outside the bay |
 | Turning with cargo | auto_pilot | only turns when the cage's swing is clear; otherwise the other way, back up or creep forward |
-| Stall watchdog | auto_pilot | told to move but not moving for 3 s → back out (with something caged: only reversing, no shaking) |
+| Stall watchdog | auto_pilot | told to move but not moving for 3 s → wiggle free |
 | Tilt guard | auto_pilot | IMU: leaning > 15° for 0.5 s → stop |
 | Console takes priority | console | any drive key cancels the autopilot; the console stays silent on `/cmd_vel` while the autopilot drives |
 | Velocity timeout | diff_drive_controller | wheels stop if commands stop (0.5 s) |
@@ -287,8 +278,7 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 
 | Keys | Action |
 |---|---|
-| `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop |
-| `+` / `-` | speed gear: slow / normal / fast. By hand: top speed 0.10 / 0.22 / 0.35 m/s. Autopilot: ×0.6 / 1 / 1.4 while the cage is empty (searching, driving to an object, home/bay, backing out); the last 0.35 m to an object and carrying stay slow in every gear |
+| `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop, `+`/`-` gear |
 | `C` | cage small sphere / cylinder |
 | `B` | cage big sphere (+ side web wings) |
 | `R` / `T` | release (net off the object, then up) / tuck the boom in |
@@ -298,8 +288,7 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | `X` | test: shuffle the objects to a random layout (world's spawner) |
 | `Z` | test: restart — objects back to start, cage in, drive home (does not reset SLAM: relaunch for a clean run) |
 
-The bottom lines show the gear, the robot's **actual** speed from odometry (whoever is driving, you or the
-autopilot), the cage state with the cargo check, and the autopilot state.
+The bottom lines show the drive gear, the last key pressed and what it does, the robot's real speed from `/odom`, the cage state with the cargo check, and the autopilot state.
 
 ### RViz clicks
 * **2D Goal Pose:** click on the floor and drag. The robot drives there and faces the arrow.
@@ -319,23 +308,22 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 99 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 88 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
   console keys.
 * `test_vision.py`: detection on synthetic camera images.
 * `test_autopilot.py`: the behaviours in a simulated copy of the arena. It uses the real pillar, wall and bay
-  positions, a fake camera and LiDAR, and simple contact physics (the V pushes objects, a bumped sphere keeps
-  rolling, the robot body shoves loose ones aside). It checks:
+  positions, a fake camera and LiDAR, and simple contact physics (the V pushes objects, the robot body shoves
+  loose ones aside). It checks:
   * all three objects reach the bay in any order, without hitting anything;
   * lost objects are fetched again;
   * objects against walls and in corners are handled;
   * the bay is found even when the map is 30 cm off;
   * the robot never releases outside the bay.
 * Random layouts with the world's own placement rules: all three objects delivered in 26 of 30 layouts in the
-  simulated arena, in normal and in fast gear (fast: ~19 % quicker). The arena's LiDAR is realistic: one return
-  per 0.5°, the nearest thing in that direction, so objects hide what is behind them.
+  simulated arena.
 
 Tools:
 ```bash
@@ -371,8 +359,8 @@ python3 tools/check_stability.py /tmp/webslinger.urdf
   rolling. Very occasionally the big sphere still escapes the cage.
 * **No global path planner:** the robot heads for its goal and dodges obstacles. If the big sphere is picked up
   hemmed in by pillars, it can struggle to carry it out (3 of the 30 random layouts).
-* **Localisation after long sessions:** lots of bumping can make SLAM lose track of where the robot is; the bay is
-  then missed, and the robot refuses to release rather than dropping the object in the wrong place. Relaunch
+* **Localisation after long sessions:** lots of bumping into a big sphere right beside the robot can make SLAM
+  lose track of where the robot is. The bay is then missed: the robot refuses to release and says so. Relaunch
   between runs (`Z` drives home but does not reset SLAM).
 * **Objects jammed in a corner** can't be caged in place (the net needs floor behind them); the robot reports it.
 * **Small sphere cargo check:** the camera can't see the small sphere behind the cradle, so the robot can't tell
