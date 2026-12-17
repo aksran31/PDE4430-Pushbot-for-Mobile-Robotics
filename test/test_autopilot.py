@@ -600,6 +600,62 @@ def test_big_sphere_bumped_while_lining_up_does_not_make_it_circle():
     assert seen['lineup_time'] < 3 * 30.0 + 10                  # bounded: never circles for minutes
 
 
+def test_speed_gear_speeds_up_driving_with_an_empty_cage_only():
+    from bay_pusher.autopilot import MAX_LIN, GoTo, empty_speed, set_gear
+    try:
+        times = {}
+        for gear in ('slow', 'normal', 'fast'):
+            set_gear(gear)
+            arena, go = Arena(), GoPlace('test', (2.6, 1.8), None)
+            times[gear] = run(go, arena, 200)
+            assert go.state == DONE
+        assert times['fast'] < times['normal'] < times['slow']
+        set_gear('fast')
+        assert empty_speed(0.45) == MAX_LIN                      # never above the wheel controller's limit
+        carry = GoTo((5.0, 0.0), carry_x=0.765, max_speed=0.30)
+        assert carry.vmax == 0.30                                # carrying is never sped up
+    finally:
+        set_gear('normal')
+
+
+def test_full_mission_in_fast_gear():
+    from bay_pusher.autopilot import set_gear
+    try:
+        set_gear('fast')
+        arena = Arena()
+        mission = Mission(['large_sphere', 'small_sphere', 'cylinder'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
+        run(mission, arena, 2500)
+        assert mission.state == DONE and len(mission.delivered) == 3, (mission.phase, mission.message)
+        assert all(in_bay(arena.obj[n], RAD[n]) for n in arena.obj) and not arena.hits
+    finally:
+        set_gear('normal')
+
+
+def test_lopsided_wall_scans_cannot_turn_the_bay_round():
+    # Gazebo: part of one wall hidden, stray points - every fit leans the same way.  v8 added up the small turns
+    # with no limit and the bay slowly rotated (robot ended up behind the back wall).
+    import random
+    bay = Bay.from_world(**BAY)
+    rng = random.Random(1)
+    pose = (bay.point(-1.0, 0.0)[0], bay.point(-1.0, 0.0)[1], bay.heading)
+    true = Bay.from_world(**BAY)
+    true.heading = wrap(true.heading + 0.04)                 # the scan always looks a little turned
+    for _ in range(300):
+        pts = []
+        for along in [a / 20 for a in range(0, 26)]:
+            for across in (-0.5, 0.5):
+                if across > 0 and along > 0.6:
+                    continue                                  # half of one side wall hidden: lopsided
+                pts.append(true.point(along + rng.gauss(0, 0.01), across + rng.gauss(0, 0.01)))
+        for across in [c / 20 for c in range(-10, 11)]:
+            pts.append(true.point(1.2 + rng.gauss(0, 0.01), across))
+        bay.observe_walls(pose, [to_robot(pose, p) for p in pts])
+    assert abs(wrap(bay.heading - bay.map_heading)) <= Bay.WALL_TURN + 1e-9
+    entrance = bay.point(-1.3, 0.0)
+    map_entrance = Bay.from_world(**BAY).point(-1.3, 0.0)
+    assert math.dist(entrance, map_entrance) < 0.5            # "the bay entrance" stays in front of the bay
+
+
 def test_tilt_angle_from_the_imu():
     assert tilt_angle(0, 0, 0, 1) == pytest.approx(0.0)                       # upright
     assert tilt_angle(0, 0, math.sin(1.0), math.cos(1.0)) == pytest.approx(0.0, abs=1e-9)   # turned, upright

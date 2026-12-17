@@ -9,6 +9,7 @@ Commands on /autopilot/command (std_msgs/String) - spidey_console keys 1-5 and 0
     go_bay                                             drive to the bay entrance and face it
     go_home                                            drive back to the start pad and face the way it started
     cancel                                             stop now
+    gear_slow | gear_normal | gear_fast                speed gear for driving with an EMPTY cage (x0.6 / 1 / 1.4)
     forget                                             the objects were moved (console X): forget where they
                                                        were and what is in the bay
 
@@ -34,6 +35,9 @@ Topics
               /webslinger/cargo         std_msgs/String            "OK large_sphere" / "NOT SEEN large_sphere" / "EMPTY"
                                                                    (information only - never makes it let go)
               /autopilot/known_objects  visualization_msgs/MarkerArray  where each object was last seen (click it)
+              /autopilot/bay_estimate   visualization_msgs/MarkerArray  where the robot THINKS the bay is: if it
+                                                                   does not sit on the SLAM map's bay walls, the
+                                                                   bay estimate (or the robot's pose) is off
 
 The behaviours are in autopilot.py, tested in a simulated copy of the arena (test/test_autopilot.py).
 The bay and the look-out points come from the map in config/params.yaml (static walls, like a SLAM map);
@@ -54,7 +58,7 @@ from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 from bay_pusher.autopilot import (DONE, FAILED, TILT_LIMIT, Bay, FetchController, GoPlace, Mission,
-                                  cargo_present, pick_clicked_object, tilt_angle, to_map, world_to_map)
+                                  cargo_present, pick_clicked_object, set_gear, tilt_angle, to_map, world_to_map)
 
 TARGETS = {'small': 'small_sphere', 'large': 'large_sphere', 'cylinder': 'cylinder'}
 MARKER = {'large_sphere': (Marker.SPHERE, 0.6, 0.6, (0.1, 0.3, 1.0)),
@@ -112,6 +116,8 @@ class AutoPilot(Node):
         self.create_subscription(PoseStamped, '/goal_pose', self.on_goal_pose, 10)
         self.create_subscription(PointStamped, '/clicked_point', self.on_clicked_point, 10)
         self.create_timer(0.5, self.publish_known)
+        self.bay_pub = self.create_publisher(MarkerArray, '/autopilot/bay_estimate', 10)
+        self.create_timer(1.0, self.publish_bay)
         for name in TARGETS.values():
             self.create_subscription(PointStamped, f'/webslinger/{name}',
                                      lambda msg, n=name: self.on_sighting(n, msg), 10)
@@ -286,6 +292,33 @@ class AutoPilot(Node):
         self.job = Mission([name], self.bay, lookouts=self.lookouts, hint=self.known[name])
         self.get_logger().info(f'clicked the {name.replace("_", " ")}: delivering it')
 
+    def publish_bay(self):
+        """Draw where the autopilot thinks the bay is (orange walls, yellow opening, arrow to the entrance)."""
+        from geometry_msgs.msg import Point
+        b, stamp = self.bay, self.get_clock().now().to_msg()
+
+        def pt(along, across, z=0.05):
+            x, y = b.point(along, across)
+            return Point(x=float(x), y=float(y), z=z)
+        walls = Marker()
+        walls.header.stamp, walls.header.frame_id = stamp, self.frame
+        walls.ns, walls.id, walls.type, walls.action = 'bay_estimate', 0, Marker.LINE_STRIP, Marker.ADD
+        walls.pose.orientation.w, walls.scale.x = 1.0, 0.05
+        walls.color.r, walls.color.g, walls.color.b, walls.color.a = 1.0, 0.5, 0.0, 0.9
+        walls.points = [pt(0.0, b.SIDE_Y), pt(b.BACK_X, b.SIDE_Y), pt(b.BACK_X, -b.SIDE_Y), pt(0.0, -b.SIDE_Y)]
+        strip = Marker()
+        strip.header, strip.ns, strip.id = walls.header, 'bay_estimate', 1
+        strip.type, strip.action, strip.pose.orientation.w, strip.scale.x = Marker.LINE_LIST, Marker.ADD, 1.0, 0.05
+        strip.color.r, strip.color.g, strip.color.b, strip.color.a = 1.0, 1.0, 0.0, 0.9
+        strip.points = [pt(0.0, b.SIDE_Y), pt(0.0, -b.SIDE_Y)]
+        entrance = Marker()
+        entrance.header, entrance.ns, entrance.id = walls.header, 'bay_estimate', 2
+        entrance.type, entrance.action, entrance.pose.orientation.w = Marker.ARROW, Marker.ADD, 1.0
+        entrance.scale.x, entrance.scale.y, entrance.scale.z = 0.04, 0.10, 0.10
+        entrance.color.r, entrance.color.g, entrance.color.b, entrance.color.a = 1.0, 0.5, 0.0, 0.9
+        entrance.points = [pt(-1.3, 0.0), pt(-0.3, 0.0)]        # "bay entrance" -> opening
+        self.bay_pub.publish(MarkerArray(markers=[walls, strip, entrance]))
+
     def publish_known(self):
         """Markers where each object was last seen - something to click on in RViz."""
         out, stamp = MarkerArray(), self.get_clock().now().to_msg()
@@ -313,6 +346,10 @@ class AutoPilot(Node):
                 self.job = None
                 self.send(0.0, 0.0)
                 self.publish_state('CANCELLED | driver took over')
+            return
+        if cmd.startswith('gear_'):                   # console + / - : autopilot speed gear (empty cage only)
+            scale = set_gear(cmd[5:])
+            self.get_logger().info(f'autopilot speed gear: {cmd[5:]} (x{scale:.1f} with an empty cage)')
             return
         if cmd == 'forget':
             self.job = None

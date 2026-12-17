@@ -610,6 +610,21 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   sphere beside the robot (it fills the LiDAR's view and moves) is hard on SLAM. The release check did its job:
   `no bay walls beside me`, so it never let go outside the bay. **Relaunch between test runs.** `Z` drives home
   but does not reset SLAM.
+* **Speed gear for the autopilot, real speed on the console.** The console's speed line used to show only what
+  the *console* was commanding (0.00 whenever the autopilot drove), and `+`/`-` only changed manual driving.
+  Now it shows the robot's actual speed from `/odom`, and the gear is sent to the autopilot too: ×0.6 / 1 / 1.4
+  for everything done with an empty cage, capped at the wheel controller's 0.5 m/s. The last 0.35 m to an
+  object and carrying stay slow in every gear. In the simulated arena, fast gear delivers all three ~19 %
+  quicker, with the same reliability (26/30 random layouts). Under WSL the biggest speed-up is
+  `gui:=false` (no Gazebo window; RViz still shows everything).
+* **The robot parked behind the bay with the cylinder (`cannot confirm the bay walls - not releasing it`).** The
+  release check worked, but the robot's idea of where the bay is was over a metre off. Two changes:
+  * the LiDAR wall match may now turn the bay's direction by at most 3.4° from the map (its position was already
+    capped at 0.4 m; the direction wasn't). In a test with lopsided scans the old code settled at ~2°, so
+    this is insurance, not a proven cause;
+  * RViz now draws where the robot thinks the bay is (`/autopilot/bay_estimate`: orange walls, yellow opening,
+    arrow from the "bay entrance"). If the outline sits on the SLAM map's bay, the estimate is fine. If the SLAM
+    map itself looks wrong (doubled or bent walls), SLAM lost track: relaunch.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
@@ -789,7 +804,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 89 passed
+python3 -m pytest test -q                     # 92 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal

@@ -56,6 +56,7 @@ Useful launch options:
 | `slam:=false` | `true` | no SLAM; the autopilot uses wheel odometry |
 | `rviz:=false` | `true` | no RViz window |
 | `render_engine:=ogre2` | `ogre` | nicer rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
+| `gui:=false` | `true` | no Gazebo window (RViz still shows everything): the simulation runs faster under WSL |
 | `spawn_objects:=false` | `true` | empty arena (e.g. for a clean SLAM map) |
 
 ---
@@ -153,13 +154,14 @@ the small sphere is red and the large sphere is blue.
 | `/web_cage/state` | std_msgs/String (latched) | web_cage → console, auto_pilot | e.g. `CAGED_LARGE \| done, side wings closed` |
 | `/cage_controller/commands` | std_msgs/Float64MultiArray | web_cage → cage_controller | [boom_1, boom_2, gate] targets (m) |
 | `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | [wing_left, wing_right] angles (rad) |
-| `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget` |
+| `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget`, `gear_slow/normal/fast` |
 | `/autopilot/state` | std_msgs/String (latched) | auto_pilot → console | e.g. `RUNNING deliver large_sphere: ENTER \| ...` |
 | `/webslinger/large_sphere`, `/small_sphere`, `/cylinder` | geometry_msgs/PointStamped | object_detector → auto_pilot | object centre (robot frame) |
 | `/webslinger/bay_strip` | geometry_msgs/PoseStamped | object_detector → auto_pilot | yellow strip centre + direction |
 | `/webslinger/cargo_visible` | std_msgs/String | object_detector → auto_pilot | objects seen where a caged one would be |
 | `/webslinger/cargo` | std_msgs/String (latched) | auto_pilot → console | `OK large_sphere` / `NOT SEEN …` / `EMPTY` |
 | `/webslinger/markers`, `/autopilot/known_objects` | visualization_msgs/MarkerArray | → RViz | detections; where each object was last seen |
+| `/autopilot/bay_estimate` | visualization_msgs/MarkerArray | auto_pilot → RViz | where the robot thinks the bay is |
 | `/webslinger/debug_image` | sensor_msgs/Image | object_detector → RViz | camera image with boxes and distances |
 | `/scan_filtered` | sensor_msgs/LaserScan | scan_filter → slam_toolbox | scan without the robot's own cage |
 | `/goal_pose`, `/clicked_point` | PoseStamped / PointStamped | RViz → auto_pilot | click goals |
@@ -223,8 +225,11 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 * **The bay** comes from three sources:
   1. its fixed position in the static map (`config/params.yaml`, from the world README), like a prebuilt map;
   2. the **yellow strip**, seen whole by the camera, nudges the estimate (capped at 0.25 m);
-  3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m).
-     This also works when a caged sphere blocks the camera.
+  3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m
+     and 3.4° from the map). This also works when a caged sphere blocks the camera.
+
+  RViz draws the current estimate (orange walls, yellow opening, arrow from the "bay entrance"). If it doesn't sit
+  on the SLAM map's bay, the robot's idea of the bay, or of its own position, is off.
 
 ### Behaviours (state machines in `autopilot.py`)
 * **Fetch:**
@@ -277,7 +282,8 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 
 | Keys | Action |
 |---|---|
-| `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop, `+`/`-` gear |
+| `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop |
+| `+` / `-` | speed gear: slow / normal / fast. By hand: top speed 0.10 / 0.22 / 0.35 m/s. Autopilot: ×0.6 / 1 / 1.4 while the cage is empty (searching, driving to an object, home/bay, backing out); the last 0.35 m to an object and carrying stay slow in every gear |
 | `C` | cage small sphere / cylinder |
 | `B` | cage big sphere (+ side web wings) |
 | `R` / `T` | release (net off the object, then up) / tuck the boom in |
@@ -287,7 +293,8 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | `X` | test: shuffle the objects to a random layout (world's spawner) |
 | `Z` | test: restart — objects back to start, cage in, drive home (does not reset SLAM: relaunch for a clean run) |
 
-The bottom lines show the drive gear and speed, the cage state with the cargo check, and the autopilot state.
+The bottom lines show the gear, the robot's **actual** speed from odometry (whoever is driving, you or the
+autopilot), the cage state with the cargo check, and the autopilot state.
 
 ### RViz clicks
 * **2D Goal Pose:** click on the floor and drag. The robot drives there and faces the arrow.
@@ -307,7 +314,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 89 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 92 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -322,7 +329,7 @@ python3 -m pytest test -q          # 89 tests, no ROS / Gazebo needed
   * the bay is found even when the map is 30 cm off;
   * the robot never releases outside the bay.
 * Random layouts with the world's own placement rules: all three objects delivered in 26 of 30 layouts in the
-  simulated arena.
+  simulated arena, in normal and in fast gear (fast: ~19 % quicker).
 
 Tools:
 ```bash

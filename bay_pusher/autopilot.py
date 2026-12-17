@@ -63,6 +63,30 @@ def to_robot(pose, p):
     return c * dx + s * dy, -s * dx + c * dy
 
 
+# ===================================================================== autopilot speed gear
+# The console's + / - keys set it.  It scales only what the robot does with an EMPTY cage (searching, driving
+# to an object, going home / to the bay, backing out).  The last 0.35 m to an object and carrying stay slow
+# whatever the gear: faster there knocked the spheres away or let them slip out (v7b).
+AUTO_GEARS = {'slow': 0.6, 'normal': 1.0, 'fast': 1.4}
+MAX_LIN, MAX_TURN = 0.5, 1.4                       # the wheel controller's limits (controllers.yaml)
+_gear = {'scale': 1.0}
+
+
+def set_gear(name):
+    """Set the autopilot speed gear ('slow' / 'normal' / 'fast'); returns the scale now in use."""
+    _gear['scale'] = AUTO_GEARS.get(name, _gear['scale'])
+    return _gear['scale']
+
+
+def empty_speed(v):
+    """A cruising speed with an empty cage, in the current gear (capped at the controller's limit)."""
+    return min(v * _gear['scale'], MAX_LIN)
+
+
+def empty_turn(w):
+    return min(w * _gear['scale'], MAX_TURN)
+
+
 def tilt_angle(qx, qy, qz, qw):
     """How far the robot leans from upright (rad), from its orientation quaternion: angle between its z
     axis and vertical.  Used by the tilt guard."""
@@ -338,6 +362,15 @@ class GoTo:
     def escaping(self):
         return self._escape is not None
 
+    @property
+    def vmax(self):
+        """Top speed: in the current gear with an empty cage, as given when carrying."""
+        return self.max_speed if self.carry_x else empty_speed(self.max_speed)
+
+    @property
+    def wmax(self):
+        return self.max_turn if self.carry_x else empty_turn(self.max_turn)
+
     def step(self, pose, now, points=()):
         """One control step, with a stall watchdog round it: if the wheels are told to move but the robot has
         not moved (3 cm) or turned (0.1 rad) for STALL_TIME, something is holding it (a wall behind it, the
@@ -375,7 +408,7 @@ class GoTo:
             else:
                 if self.detour.active:
                     lin, ang = self.detour.step(pose, points)
-                    return lin, clamp(ang, -self.max_turn, self.max_turn), None
+                    return lin, clamp(ang, -self.wmax, self.wmax), None
                 if self._best is None or dist < self._best - 0.10:     # progress watchdog
                     self._best, self._best_t = dist, now
                 if abs(bearing) > 0.6:
@@ -383,7 +416,7 @@ class GoTo:
                     # is clear: the short way, else the long way, else back up, else creep forward
                     self._best_t = now
                     if not self.carry_x:
-                        return 0.0, (1 if bearing > 0 else -1) * min(0.8, self.max_turn), None
+                        return 0.0, (1 if bearing > 0 else -1) * min(empty_turn(0.8), self.wmax), None
                     return self._carry_turn(bearing, points)
                 self._turn_dir = None
                 turn_avoid, scale, blocked = avoid(points, carry_x=self.carry_x)
@@ -391,15 +424,15 @@ class GoTo:
                     self._best_t = now
                     self.detour.start(pose, turn_avoid if blocked else -bearing)
                     return 0.0, 0.0, None
-                lin = clamp(0.6 * dist, 0.08, self.max_speed) * scale
-                return lin, clamp(1.8 * bearing + turn_avoid, -self.max_turn, self.max_turn), None
+                lin = clamp(0.6 * dist, 0.08, self.vmax) * scale
+                return lin, clamp(1.8 * bearing + turn_avoid, -self.wmax, self.wmax), None
 
         if self.state == 'FACE':
             err = wrap(self.heading - yaw)
             if abs(err) < 0.03:
                 self.state = 'DONE'
             else:
-                w = clamp(1.5 * err, -self.max_turn, self.max_turn) if abs(err) > 0.1 else math.copysign(0.08, err)
+                w = clamp(1.5 * err, -self.wmax, self.wmax) if abs(err) > 0.1 else math.copysign(0.08, err)
                 return 0.0, w, None
         return 0.0, 0.0, None
 
@@ -417,7 +450,7 @@ class GoTo:
                     self._turn_dir = d
                     break
         if self._turn_dir is not None:
-            return 0.0, self._turn_dir * min(0.6, self.max_turn), None
+            return 0.0, self._turn_dir * min(0.6, self.wmax), None
         if not rear_blocked(points):
             return -0.12, 0.0, None
         if not avoid(points, carry_x=self.carry_x, look=0.4)[2]:
@@ -513,7 +546,7 @@ class FetchController:
                 self._searched += abs(wrap(yaw - self._last_yaw))
             self._last_yaw = yaw
             if self._searched < 2 * math.pi + 0.3:
-                return 0.0, p['search_turn'], None
+                return 0.0, empty_turn(p['search_turn']), None
             if not self.lookouts:
                 return self._fail(f'cannot find the {self.target.replace("_", " ")} anywhere')
             nxt = min(self.lookouts, key=lambda q: math.hypot(q[0] - x, q[1] - y))
@@ -629,7 +662,7 @@ class FetchController:
                     self.detour.ignore = (rx, ry, RADIUS[self.target])
                     self.detour.start(pose, turn_avoid)
                     return 0.0, 0.0, None
-                lin = clamp(0.5 * to_go, p['min_speed'], p['max_speed']) * scale
+                lin = clamp(0.5 * to_go, p['min_speed'], empty_speed(p['max_speed'])) * scale   # slows near it
                 return lin, clamp(1.5 * bearing + turn_avoid, -0.5, 0.5), None
 
         if self.state == 'COMMIT':
@@ -727,6 +760,7 @@ class Bay:
 
     def __init__(self, opening, heading, inner_width=1.0, inner_depth=1.2, strip_half=0.05):
         self.map_opening = tuple(opening)        # from the map: the anchor
+        self.map_heading = heading               # ... and its direction (the LiDAR may only tweak it a little)
         self.opening, self.heading = tuple(opening), heading
         self.inner_width, self.inner_depth, self.strip_half = inner_width, inner_depth, strip_half
         self.contents = []
@@ -764,6 +798,7 @@ class Bay:
     # wall centre lines in the bay frame (along = into the bay from the opening, across = to the left)
     SIDE_Y, BACK_X, WALL_LEN = 0.55, 1.25, 1.30
     WALL_SHIFT = 0.40                    # the LiDAR may move the map's bay position by this much at most
+    WALL_TURN = 0.06                     # ... and turn its direction by this much at most (rad, ~3.4 deg)
 
     def contains(self, p, margin=0.0):
         """Is map point ``p`` inside the bay (past the opening, between the walls)?"""
@@ -820,7 +855,11 @@ class Bay:
         if d > self.WALL_SHIFT:
             return False                       # too far from the map: not the bay
         self.opening = (0.5 * self.opening[0] + 0.5 * new[0], 0.5 * self.opening[1] + 0.5 * new[1])
-        self.heading = wrap(self.heading + 0.5 * dyaw)
+        # the direction is anchored to the map too.  (v8 added each fit's small turn to the last one with no
+        # limit: slightly lopsided Gazebo scans turned the bay round, a little every second, until the robot
+        # drove to "the bay entrance" in the middle of the arena, or behind the bay's back wall.)
+        turned = clamp(wrap(self.heading + 0.5 * dyaw - self.map_heading), -self.WALL_TURN, self.WALL_TURN)
+        self.heading = wrap(self.map_heading + turned)
         return True
 
     def walls_both_sides(self, pose, rel_points, carry_x=0.0):
@@ -993,7 +1032,7 @@ class DeliverController:
             if moved >= self.enter_to + 1.0:
                 self.state, self.message, self._t, self._seen = 'CHECK', 'checking it is really in the bay', now, None
                 return 0.0, 0.0, None
-            return (-0.12 if moved < 0.3 else -0.30), 0.0, None
+            return (-0.12 if moved < 0.3 else -empty_speed(0.30)), 0.0, None
 
         if self.state == 'CHECK':
             seen = self._seen is not None and self._seen[1] >= self._t
