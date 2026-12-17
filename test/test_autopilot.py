@@ -40,6 +40,9 @@ def seg_dist(px, py, x0, y0, x1, y1):
 LIDAR_X = -0.08
 
 
+ROLLS = ('large_sphere', 'small_sphere')             # the cylinder stands upright: it slides, it does not roll
+
+
 class Arena:
     def __init__(self, objects=None, pillars=PILLARS, camera_range=8.0, solid=False):
         self.camera_range = camera_range
@@ -48,6 +51,8 @@ class Arena:
         self.phantom = 0               # this many cage attempts "close" while the object rolls away
         self.nudges = 0                # steps in which the robot body pushed a loose object
         self.pose_error = None         # (dx, dy, dyaw): the robot's BELIEVED pose is off by this (confused SLAM)
+        self.rolling = True            # pushed spheres keep rolling (Gazebo-like)
+        self.vel = {}                  # rolling objects: name -> (vx, vy)
 
         self.pose = [0.0, 0.0, 0.0]
         self.obj = {k: list(v) for k, v in (objects or OBJECTS).items()}
@@ -169,7 +174,24 @@ class Arena:
             rx, ry = self.rel(p)
             if name == self.caged or (rx < SEAT_X[name] and rx > 0 and abs(ry) < 0.22):
                 rx, ry = SEAT_X[name], (self.drift if name == self.caged else ry * 0.9)    # pushed by the V
-                self.obj[name] = [x + c * rx - s * ry, y + s * rx + c * ry]
+                new = [x + c * rx - s * ry, y + s * rx + c * ry]
+                if name != self.caged and name in ROLLS and self.rolling:
+                    # a pushed ball keeps rolling with the push speed once the V stops (Gazebo: ~no rolling
+                    # resistance) - the reason the robot must not push a sphere before caging it
+                    self.vel[name] = ((new[0] - p[0]) / dt, (new[1] - p[1]) / dt)
+                self.obj[name] = new
+            elif name in self.vel:
+                vx, vy = self.vel[name]
+                nx, ny = p[0] + vx * dt, p[1] + vy * dt
+                stopped = any(seg_dist(nx, ny, *w) < RAD[name] for w in WALLS) or \
+                    any(math.hypot(nx - qx, ny - qy) < RAD[name] + qr for qx, qy, qr in self.pillars)
+                if stopped or math.hypot(vx, vy) < 0.005:
+                    del self.vel[name]
+                else:
+                    self.obj[name] = [nx, ny]
+                    self.vel[name] = (vx * 0.998, vy * 0.998)
+            if name == self.caged:
+                self.vel.pop(name, None)
         # the robot BODY shoves loose objects out of its way (as in Gazebo - v8 circled the big sphere
         # because each brush moved it); count the nudges
         for name, p in self.obj.items():
@@ -380,15 +402,15 @@ def test_delivery_works_even_when_the_bay_map_is_30cm_off():
     assert in_bay(arena.obj['small_sphere'], 0.1) and not arena.hits, (arena.obj, arena.hits[:3])
 
 
-def test_bay_found_by_its_shape_when_the_map_is_1_5_m_wrong():
-    # the "map" is 1.5 m wrong (beyond the 0.4 m wall correction): the LiDAR finds the bay's U shape instead
+def test_map_1_5_m_wrong_is_refused_not_dumped():
+    # the "map" is 1.5 m wrong (beyond the 0.4 m wall correction): no bay walls where it thinks - refuse
     arena = Arena(objects={'small_sphere': (1.747, 0.3)})
     arena.pose = [1.5, 0.3, 0.0]
     arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
     ctl = DeliverController('small_sphere', Bay.from_world(**dict(BAY, opening_world=(1.5, 1.6))))
     run(ctl, arena, 400)
-    assert ctl.state == DONE, ctl.message
-    assert in_bay(arena.obj['small_sphere'], 0.10) and not arena.hits
+    assert ctl.state == FAILED and 'not releasing' in ctl.message, ctl.message
+    assert arena.caged == 'small_sphere'             # still in the cage, not dumped somewhere
 
 
 def test_never_releases_outside_the_bay():
@@ -401,8 +423,8 @@ def test_never_releases_outside_the_bay():
     ctl = DeliverController('small_sphere', Bay.from_world(**dict(BAY, opening_world=(-3.3, -3.6),
                                                                    into_bay_heading_world=-math.pi / 2)))
     run(ctl, arena, 400)
-    assert ctl.state == FAILED and ('lost track' in ctl.message or 'not releasing' in ctl.message), ctl.message
-    assert arena.caged == 'small_sphere'             # still in the cage, not dumped somewhere
+    assert ctl.state == FAILED, ctl.message             # refused (or gave up) ...
+    assert arena.caged == 'small_sphere'             # ... and it is still in the cage, not dumped somewhere
 
 
 def test_small_sphere_against_a_wall_is_caged_by_coming_in_along_the_wall():
@@ -568,7 +590,7 @@ def test_cage_that_closed_on_nothing_is_lifted_and_tried_again():
     assert not arena.hits
 
 
-def test_objects_already_in_the_bay_are_never_fetched():
+def test_objects_already_in_the_bay_are_never_fetched_out_again():
     bay = Bay.from_world(**BAY)
     inside = bay.point(0.6, 0.0)
     assert bay.contains(inside) and not bay.contains(bay.point(-0.5, 0.0))
@@ -576,7 +598,8 @@ def test_objects_already_in_the_bay_are_never_fetched():
     arena.pose = [3.0, 0.0, 0.0]                          # looking straight into the bay at it
     mission = Mission(['large_sphere'], bay)
     run(mission, arena, 120)
-    assert mission.delivered == [] and arena.caged is None        # it never went in after it
+    assert arena.caged is None                                    # it never went in after it ...
+    assert mission.delivered == ['large_sphere']                  # ... it is already where it belongs
 
 
 @pytest.mark.parametrize('start', [None, (1.8, -0.3), (5.6, -2.8)])
@@ -707,33 +730,90 @@ def test_big_sphere_slipping_out_where_the_camera_cannot_see_it_is_noticed():
     assert ctl.state == FAILED and ctl.lost and 'LiDAR' in ctl.message, ctl.message
 
 
-def test_big_sphere_off_centre_at_the_opening_backs_out_instead_of_scraping_in():
-    arena = Arena(objects={'large_sphere': (0, 0)})
+def test_big_sphere_is_not_shoved_ahead_on_the_way_in():
+    # Gazebo: it got pushed instead of caged. Whatever the V pushes, a 1 kg ball keeps rolling - so the robot must
+    # stop as it seats, not drive on past it
+    arena = Arena(objects={'large_sphere': OBJECTS['large_sphere']})
+    ctl = FetchController('large_sphere', lookouts=LOOKOUTS,
+                          approach_fn=lambda est, pts: Bay.from_world(**BAY).heading)
+    seen = {'start': None, 'moved': 0.0}
+
+    def watch(a, c, t):
+        if c.state in ('WALL_IN', 'COMMIT') and seen['start'] is None:
+            seen['start'] = tuple(a.obj['large_sphere'])
+        if seen['start'] is not None and c.state in ('WALL_IN', 'COMMIT'):
+            seen['moved'] = max(seen['moved'], math.dist(seen['start'], a.obj['large_sphere']))
+    run(ctl, arena, 300, event=watch)
+    assert ctl.state == DONE and arena.caged == 'large_sphere', ctl.message
+    assert seen['moved'] < 0.03, seen['moved']                 # not pushed along before the net closed
+
+
+def test_lining_up_goes_round_the_big_sphere_without_brushing_it():
+    # robot starts between the sphere and the bay: it has to go round the sphere to line up behind it
+    arena = Arena(objects={'large_sphere': OBJECTS['large_sphere']})
+    sx, sy = OBJECTS['large_sphere']
+    arena.pose = [sx + 0.9, sy + 0.7, math.atan2(-0.7, -0.9)]       # facing it, on the bay side
+    ctl = FetchController('large_sphere', lookouts=LOOKOUTS,
+                          approach_fn=lambda est, pts: math.atan2(-sy, 3.0 - sx))
+    seen = {'start': tuple(arena.obj['large_sphere']), 'moved': 0.0, 'states': set()}
+
+    def watch(a, c, t):
+        seen['states'].add(c.state)
+        if c.state not in ('CAGE', 'VERIFY', DONE):
+            seen['moved'] = max(seen['moved'], math.dist(seen['start'], a.obj['large_sphere']))
+    run(ctl, arena, 300, event=watch)
+    assert 'WALL_LINEUP' in seen['states']
+    assert ctl.state == DONE and arena.caged == 'large_sphere', ctl.message
+    assert seen['moved'] < 0.03 and arena.nudges == 0, (seen['moved'], arena.nudges)
+
+
+def test_object_already_in_the_bay_counts_as_delivered():
+    # seed 18: the small sphere had been pushed into the bay by accident; the robot searched the arena 4 times
     bay = Bay.from_world(**BAY)
-    x, y = bay.point(-0.88, 0.18)                            # 18 cm off-centre, sphere just short of the opening
-    arena.pose = [x, y, bay.heading]
+    arena = Arena(objects={'small_sphere': bay.point(0.6, 0.25)})
+    arena.pose = [3.0, 0.0, 0.0]
+    mission = Mission(['small_sphere'], bay, lookouts=LOOKOUTS)
+    t = run(mission, arena, 300)
+    assert mission.state == DONE and mission.delivered == ['small_sphere'] and t < 60, (mission.message, t)
+
+
+class HidingArena(Arena):
+    """The small sphere can't be seen until ``reveal`` says so (behind something, out of view)."""
+    reveal = False
+
+    def camera(self):
+        seen = super().camera()
+        if not self.reveal:
+            seen.pop('small_sphere', None)
+        return seen
+
+
+def test_object_not_found_twice_waits_while_the_others_are_done_then_is_tried_again():
+    arena = HidingArena()
+    arena.obj.pop('large_sphere')
+    mission = Mission(['small_sphere', 'cylinder'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
+
+    def reveal_later(a, m, t):
+        if 'cylinder' in m.delivered:
+            a.reveal = True                                  # it turns up once the cylinder is done
+    run(mission, arena, 4000, event=reveal_later)
+    assert mission.state == DONE and mission.delivered == ['cylinder', 'small_sphere'], (mission.phase, mission.message)
+    assert mission._search_fails['small_sphere'] == 2
+
+
+def test_big_sphere_caged_against_a_wall_backs_off_and_gets_to_the_bay():
+    # video: caged big sphere pressed against the arena's east wall; "stuck: wiggling free" for ever
+    arena = Arena(objects={'large_sphere': (0, 0)}, solid=True)
+    wall_y = -3.95                                            # map frame: the arena wall the robot faces
+    y = wall_y + 0.30 + 0.02 + SEAT_X['large_sphere']           # sphere 2 cm off the wall
+    arena.pose = [2.0, y, -math.pi / 2]
     arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
-    arena.obj['large_sphere'] = [x + SEAT_X['large_sphere'], y]
-    ctl = DeliverController('large_sphere', bay)
-    from bay_pusher.autopilot import GoTo
-    ctl.state, ctl.goto = 'ENTER', GoTo(bay.point(-1.3, 0.0), carry_x=0.765)
-    states = []
-    run(ctl, arena, 300, event=lambda a, c, t: states.append((c.state, c.message)))
-    assert any(st == 'REALIGN' and 'off-centre at the opening' in m for st, m in states)   # backed out
-    assert ctl.state == DONE, ctl.message
-    assert in_bay(arena.obj['large_sphere'], 0.30) and not arena.hits, arena.hits[:3]
-
-
-def test_robot_that_has_lost_track_of_its_position_still_finds_the_bay():
-    # SLAM confused: the robot believes it is 0.9 m and 25 deg away from where it really is
-    arena = Arena(objects={'small_sphere': (1.747, 0.3)})
-    arena.pose = [1.5, 0.3, 0.0]
-    arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
-    arena.pose_error = (0.6, -0.7, math.radians(25))
-    ctl = DeliverController('small_sphere', Bay.from_world(**BAY))
-    run(ctl, arena, 500)
-    assert ctl.state == DONE, ctl.message
-    assert in_bay(arena.obj['small_sphere'], 0.10) and not arena.hits, arena.hits[:3]
+    arena.obj['large_sphere'] = [2.0, y - SEAT_X['large_sphere']]
+    assert not arena.blocked_at(*arena.pose)
+    ctl = DeliverController('large_sphere', Bay.from_world(**BAY))
+    run(ctl, arena, 400)
+    assert ctl.state == DONE, (ctl.state, ctl.message, arena.pose)
+    assert in_bay(arena.obj['large_sphere'], 0.30)
 
 
 def test_tilt_angle_from_the_imu():

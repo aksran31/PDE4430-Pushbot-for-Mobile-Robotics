@@ -66,7 +66,7 @@ def to_robot(pose, p):
 # ===================================================================== autopilot speed gear
 # The console's + / - keys set it.  It scales only what the robot does with an EMPTY cage (searching, driving
 # to an object, going home / to the bay, backing out).  The last 0.35 m to an object and carrying stay slow
-# whatever the gear: faster there knocked the spheres away or let them slip out (v7b).
+# whatever the gear: faster there knocked the spheres away or let them slip out.
 AUTO_GEARS = {'slow': 0.6, 'normal': 1.0, 'fast': 1.4}
 MAX_LIN, MAX_TURN = 0.5, 1.4                       # the wheel controller's limits (controllers.yaml)
 _gear = {'scale': 1.0}
@@ -153,8 +153,6 @@ def standoff(pose, target, dist):
 WALL_GAP = 0.20      # less floor than this behind the object (along the approach): no room to drop the net
 WALL_CLEAR = 0.27    # robot centre at least this far from the wall when it drives along it
 LINEUP_BACK = 0.80   # line up this far before the object
-PICKUP_BACK = 1.00   # big sphere: line up this far behind it (room to drive round it without brushing it)
-LINEUP_GIVE_UP = 30.0   # s (simulated) to reach the line-up point, else come in directly
 
 
 def wall_behind(obj, r, points):
@@ -243,6 +241,18 @@ def lidar_vetoes(target, cargo):
     return target in LIDAR_SEES and cargo.startswith('OK')
 
 
+def in_cage(px, py, carry_x):
+    """Is this LiDAR point (robot frame) part of what the robot is carrying - the caged object or the net plates?
+    Only those are left out of obstacle avoidance.  (Before, a whole 0.72 m wide box was left out, wider than the
+    big sphere: a pillar right beside the caged sphere went unseen until they touched, and the robot jammed
+    against it - video.)"""
+    r = 0.30 if carry_x > 0.5 else 0.10                   # big sphere / small sphere or cylinder
+    cx = carry_x - r - 0.012                              # where the caged object's centre sits
+    if math.hypot(px - cx, py) < r + 0.05:
+        return True
+    return carry_x - 0.11 < px < carry_x + 0.03 and abs(py) < 0.25      # net centre plate + swept arms
+
+
 def avoid(points, ignore=None, carry_x=0.0, look=0.9, half_width=0.42, stop_gap=0.15):
     """Reactive avoidance from LiDAR points (robot frame).
 
@@ -289,7 +299,7 @@ def turn_blocked(points, carry_x, turn, margin=0.15):
     half = math.atan2(0.36, carry_x)                      # the cage's half-width, as an angle
     sweep = abs(turn) + half
     for px, py in points or ():
-        if 0.0 < px < carry_x + 0.08 and abs(py) < 0.36:
+        if in_cage(px, py, carry_x):
             continue                                      # the caged object / net
         rho = math.hypot(px, py)
         if rho >= reach or rho < 0.31:                    # out of reach / the robot body's own circle
@@ -389,10 +399,17 @@ class GoTo:
             self._ref = (now, x, y, yaw)
         elif now - self._ref[0] > self.STALL_TIME:
             self.stalls += 1
-            near = [(px, py) for px, py in points or () if not (0.0 < px < self.carry_x + 0.08 and abs(py) < 0.36)]
+            near = [(px, py) for px, py in points or () if not (self.carry_x and in_cage(px, py, self.carry_x))]
             away = -1.0 if near and min(near, key=lambda q: math.hypot(*q))[1] > 0 else 1.0
-            lin, ang = [(-0.12, 0.4 * away), (0.10, 0.4 * away), (0.0, 0.5 * away)][(self.stalls - 1) % 3]
-            self._escape, self._ref, self._turn_dir = (now + 1.5, lin, ang), None, None
+            # first a proper straight reverse (~0.6 m) if there is room behind - a caged sphere wedged against a
+            # wall needs real space to turn in (video: endless small wiggles); then arcs and a turn
+            moves = [(-0.12, 0.0, 5.0), (-0.12, 0.4 * away, 1.5), (0.10, 0.4 * away, 1.5), (0.0, 0.5 * away, 1.5)]
+            if self.carry_x:                   # something caged: only reverse - forward arcs and spins shook it loose
+                moves = [(-0.12, 0.0, 5.0), (-0.10, 0.25 * away, 2.0)]
+            if rear_blocked(points):
+                moves = moves[1:]
+            lin, ang, dur = moves[(self.stalls - 1) % len(moves)]
+            self._escape, self._ref, self._turn_dir = (now + dur, lin, ang), None, None
             self.detour.active = False
             return lin, ang, None
         return out
@@ -505,7 +522,7 @@ class FetchController:
         self.hint = hint
         self.approach_fn = approach_fn         # est -> heading to come in on (big sphere: the way it will be carried)
         self.approach_heading = None
-        self._lineup_t, self._plan_est, self._replans = None, None, 0
+        self._lineup_t = None
         self._rel, self._rel_t = None, None     # latest camera sighting (robot frame), even close up
         self._t_caged, self._sent_release = None, False
         self._reaims = 0
@@ -590,10 +607,8 @@ class FetchController:
             self._wall = dict(D=D, N=N, offset=0.0, side=1.0, approach=True)
             self._wall_checked = True
             ex, ey = self.est
-            # the goal is fixed here, NOT re-aimed at every new sighting: in Gazebo the robot brushes the sphere
-            # going round it, the sphere shifts, and a goal that follows it keeps the robot circling (video)
-            self._lineup = GoTo((ex - D[0] * PICKUP_BACK, ey - D[1] * PICKUP_BACK), heading=h, max_speed=0.3)
-            self._lineup_t, self._plan_est, self._replans = now, (ex, ey), 0
+            self._lineup = GoTo((ex - D[0] * LINEUP_BACK, ey - D[1] * LINEUP_BACK), heading=h, max_speed=0.3)
+            self._lineup_t = now
             self.state, self.message = 'WALL_LINEUP', 'lining up behind it, facing the way it will be carried'
             return 0.0, 0.0, None
 
@@ -621,17 +636,15 @@ class FetchController:
 
         if self.state == 'WALL_LINEUP':
             if self._wall.get('approach'):
-                if now - self._lineup_t > LINEUP_GIVE_UP:  # can't get there (a pillar, it moved): come in directly
+                # the target is fixed when planned: re-aiming at every sighting kept the robot circling a sphere
+                # that moved each time it brushed it (video).  30 s (simulated) to get there, else come in directly
+                if now - self._lineup_t > 30.0:
                     self.approach_fn, self._wall = None, None
                     self.state, self.message = 'TURN', 'cannot line up behind it: coming in directly'
                     return 0.0, 0.0, None
             out = self._lineup.step(pose, now, points)
             if not self._lineup.done:
                 return out
-            if self._wall.get('approach') and self._replans < 2 and \
-                    math.hypot(self.est[0] - self._plan_est[0], self.est[1] - self._plan_est[1]) > 0.20:
-                self._replan_lineup(now)                  # it was bumped while we went round: line up again
-                return 0.0, 0.0, None
             self.state, self.message = 'WALL_IN', 'driving along the wall into it'
 
         if self.state == 'WALL_IN':
@@ -712,9 +725,7 @@ class FetchController:
         if self.state == 'BACKOFF':
             if math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
                 self._wall_checked = True                 # keep the plan we had (along the wall or not)
-                if self._wall is not None and self._wall.get('approach'):
-                    self._replan_lineup(now)
-                elif self._wall is not None:
+                if self._wall is not None:
                     self._lineup = GoTo(self._lineup.goal, heading=self._lineup.heading, max_speed=0.2)
                     self.state, self.message = 'WALL_LINEUP', 'lining up along the wall again'
                 else:
@@ -722,16 +733,6 @@ class FetchController:
                 return 0.0, 0.0, None
             return -p['min_speed'], 0.0, None
         return 0.0, 0.0, None
-
-    def _replan_lineup(self, now):
-        """Line up behind the object again, from where the camera sees it NOW (same heading)."""
-        D = self._wall['D']
-        ex, ey = self.est
-        self._lineup = GoTo((ex - D[0] * PICKUP_BACK, ey - D[1] * PICKUP_BACK), heading=self.approach_heading,
-                            max_speed=0.3)
-        self._lineup_t, self._plan_est = now, (ex, ey)
-        self._replans += 1
-        self.state, self.message = 'WALL_LINEUP', 'it moved: lining up behind it again'
 
     def _start_cage(self, why, now=None, pose=None):
         # last look before dropping the net: if the camera sees it off to one side, back off and re-aim instead
@@ -855,85 +856,8 @@ class Bay:
         if d > self.WALL_SHIFT:
             return False                       # too far from the map: not the bay
         self.opening = (0.5 * self.opening[0] + 0.5 * new[0], 0.5 * self.opening[1] + 0.5 * new[1])
-        # the direction is anchored to the map too.  (v8 added each fit's small turn to the last one with no
-        # limit: slightly lopsided Gazebo scans turned the bay round, a little every second, until the robot
-        # drove to "the bay entrance" in the middle of the arena, or behind the bay's back wall.)
         turned = clamp(wrap(self.heading + 0.5 * dyaw - self.map_heading), -self.WALL_TURN, self.WALL_TURN)
         self.heading = wrap(self.map_heading + turned)
-        return True
-
-    def _scan_points(self, pose, rel_points, carry_x, max_range=4.0):
-        return np.array([to_map(pose, q) for q in rel_points
-                         if math.hypot(*q) < max_range and
-                         not (carry_x and 0.0 < q[0] < carry_x + 0.08 and abs(q[1]) < 0.36)]).reshape(-1, 2)
-
-    def walls_seen(self, pose, rel_points, carry_x=0.0, tol=0.08):
-        """How many scan points lie on each of the three bay walls where we THINK the bay is: (left, right, back)."""
-        pts = self._scan_points(pose, rel_points, carry_x)
-        if len(pts) == 0:
-            return 0, 0, 0
-        b = self.to_bay(pts)
-        a, c = b[:, 0], b[:, 1]
-        on_side = (a > -0.05) & (a < self.WALL_LEN + 0.05)
-        left = int(np.count_nonzero(on_side & (np.abs(c - self.SIDE_Y) < tol)))
-        right = int(np.count_nonzero(on_side & (np.abs(c + self.SIDE_Y) < tol)))
-        back = int(np.count_nonzero((np.abs(a - self.BACK_X) < tol) & (np.abs(c) < self.SIDE_Y + 0.05)))
-        return left, right, back
-
-    def find_globally(self, pose, rel_points, carry_x=0.0):
-        """Look for the bay ANYWHERE in the scan (any position within 3.5 m, any direction) by its unique shape:
-        two parallel walls 1.1 m apart joined by a back wall.  Used when the bay is not where the map says,
-        i.e. the robot's own position estimate has gone wrong (SLAM lost track).  On a clear match the bay
-        estimate - and its anchor - move there; the robot then works relative to what it SEES.
-        Returns True if the bay was found."""
-        pts = self._scan_points(pose, rel_points, carry_x)
-        if len(pts) < 40:
-            return False
-        if len(pts) > 160:
-            pts = pts[np.linspace(0, len(pts) - 1, 160).astype(int)]
-        rx, ry = pose[0], pose[1]
-        best = (0, None)
-        for h in np.arange(-math.pi, math.pi, math.radians(5)):            # coarse: every 5 deg, 0.15 m
-            u, v = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
-            pa, pc = pts @ u, pts @ v
-            ra, rc = rx * u[0] + ry * u[1], rx * v[0] + ry * v[1]
-            grid = np.arange(-3.5, 3.51, 0.15)
-            oa, oc = (ra + grid)[:, None, None], (rc + grid)[None, :, None]
-            d = self.wall_distance(pa[None, None, :] - oa, pc[None, None, :] - oc)
-            score = np.count_nonzero(d < 0.10, axis=2)
-            i, j = np.unravel_index(np.argmax(score), score.shape)
-            if score[i, j] > best[0]:
-                best = (int(score[i, j]), (h, float(oa[i, 0, 0]), float(oc[0, j, 0])))
-        if best[1] is None:
-            return False
-        h0, oa0, oc0 = best[1]
-        fine = (0, None)                                                     # refine: 1 deg, 0.03 m
-        for h in h0 + np.radians(np.arange(-5, 5.1, 1.0)):
-            u, v = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
-            pa, pc = pts @ u, pts @ v
-            # the coarse opening (in the coarse frame) expressed in this frame
-            ox = oa0 * math.cos(h0) - oc0 * math.sin(h0)
-            oy = oa0 * math.sin(h0) + oc0 * math.cos(h0)
-            g = np.arange(-0.18, 0.181, 0.03)
-            oa = (ox * u[0] + oy * u[1] + g)[:, None, None]
-            oc = (ox * v[0] + oy * v[1] + g)[None, :, None]
-            d = self.wall_distance(pa[None, None, :] - oa, pc[None, None, :] - oc)
-            score = np.count_nonzero(d < 0.06, axis=2)
-            i, j = np.unravel_index(np.argmax(score), score.shape)
-            if score[i, j] > fine[0]:
-                a_, c_ = float(oa[i, 0, 0]), float(oc[0, j, 0])
-                fine = (int(score[i, j]), (h, a_ * u[0] + c_ * v[0], a_ * u[1] + c_ * v[1]))
-        if fine[1] is None:
-            return False
-        h, ox, oy = fine[1]
-        trial = Bay((ox, oy), wrap(h), self.inner_width, self.inner_depth, self.strip_half)
-        left, right, back = trial.walls_seen(pose, rel_points, carry_x, tol=0.06)
-        if min(left, right, back) < 6 or left + right + back < 35:
-            return False                                                     # not clearly the bay's U shape
-        if sum(trial.walls_seen(pose, rel_points, carry_x)) < 1.5 * sum(self.walls_seen(pose, rel_points, carry_x)):
-            return False                                                     # no better than what we had
-        self.opening, self.heading = (ox, oy), wrap(h)
-        self.map_opening, self.map_heading = (ox, oy), wrap(h)               # re-anchor to what the LiDAR sees
         return True
 
     def walls_both_sides(self, pose, rel_points, carry_x=0.0):
@@ -947,11 +871,12 @@ class Bay:
         near = (b[:, 0] > ra - 0.5) & (b[:, 0] < ra + 0.9)
         left = b[near & (b[:, 1] > 0.40) & (b[:, 1] < 0.72)]
         right = b[near & (b[:, 1] < -0.40) & (b[:, 1] > -0.72)]
-        if len(left) < 8 or len(right) < 8:
+        if len(left) < 6 or len(right) < 6:
             return False
-        # each must look like a WALL (a line at least 0.4 m long), and the two must be the bay's width apart
-        # (inner faces 1.0 m) - not the outside of one bay wall plus a stray pillar
-        if np.ptp(left[:, 0]) < 0.4 or np.ptp(right[:, 0]) < 0.4:
+        # each must look like a WALL (a line at least 0.25 m long - objects already parked in the bay can hide
+        # part of one), and the two must be the bay's width apart (inner faces 1.0 m) - not the outside of one
+        # bay wall plus a stray pillar
+        if np.ptp(left[:, 0]) < 0.25 or np.ptp(right[:, 0]) < 0.25:
             return False
         return bool(0.85 < np.median(left[:, 1]) - np.median(right[:, 1]) < 1.25)
 
@@ -1003,7 +928,6 @@ class DeliverController:
     STAGE_DIST = 1.3
     AWAY = 0.6                  # a sighting this far from where the caged object sits = it is not in the cage
     LIDAR_LOST = 2.0            # s: the LiDAR stopped seeing the big sphere / cylinder in the V this long = lost
-    GATE_TOL = 0.10             # m: big sphere must be this close to the lane centre as it reaches the opening
 
     def __init__(self, target, bay, timeout=240.0, lined_up=False):
         self.target, self.bay, self.timeout = target, bay, timeout
@@ -1028,7 +952,6 @@ class DeliverController:
         self._t = None
         self._cargo = ''
         self._lidar_saw_it, self._lidar_gone = False, None
-        self._relocated, self._gate_tries = 0, 0
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
@@ -1043,25 +966,6 @@ class DeliverController:
                 self.message = f'the {self.target.replace("_", " ")} fell out - I can see it on the floor'
             self._away_at = now
 
-    def _bay_in_view(self, pose, points):
-        """From the staging point (1.3 m in front of the opening, facing in) the LiDAR must see all three walls.
-        Only used for the small sphere: a caged big sphere or cylinder blocks the LiDAR's view straight ahead
-        (a cone of +-18..32 deg), which is exactly where the bay is from here."""
-        return min(self.bay.walls_seen(pose, points, self.carry_x)) >= 5
-
-    def _lost_the_bay(self, pose, points):
-        """The bay is not where we think: our own position estimate has gone wrong (SLAM lost track).
-        Find the bay by its shape in the scan and go to its staging point again; give up after 2 tries."""
-        self._relocated += 1
-        if self._relocated <= 2 and self.bay.find_globally(pose, points, self.carry_x):
-            self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
-                             carry_x=self.carry_x, max_turn=self.goto.max_turn)
-            self.state, self.message = 'STAGE', 'the bay was not where I thought: found it with the LiDAR'
-            return 0.0, 0.0, None
-        self.state = FAILED
-        self.message = 'I have lost track of where I am (the bay is not where I think) - relaunch, or drive me to it'
-        return 0.0, 0.0, None
-
     def in_bay(self, p):
         along, across = self.bay.to_bay([p])[0]
         r = RADIUS[self.target]
@@ -1074,8 +978,8 @@ class DeliverController:
             return 0.0, 0.0, None
         self._cargo = cargo
         # big sphere / cylinder: the LiDAR saw it in the V and now has not for LIDAR_LOST s = it really fell out
-        # (e.g. scraped off sideways on a bay wall end, out of the camera's view).  Only once the LiDAR has seen
-        # it in the cage at least once, so a LiDAR that never sees it can't make the robot give up.
+        # (e.g. scraped off sideways, out of the camera's view).  Only once the LiDAR has seen it in the cage at
+        # least once, so a LiDAR that never sees it can't make the robot give up.
         if self.target in LIDAR_SEES and self.state in ('STAGE', 'ENTER', 'REALIGN'):
             if cargo.startswith('OK'):
                 self._lidar_saw_it, self._lidar_gone = True, None
@@ -1108,8 +1012,6 @@ class DeliverController:
             self.message = 'stuck: wiggling free' if self.goto.escaping else 'carrying it to the bay'
             if not self.goto.done:
                 return out
-            if self.target not in LIDAR_SEES and not self._bay_in_view(pose, points):
-                return self._lost_the_bay(pose, points)
             self.state, self.message = 'ENTER', 'lined up: driving into the bay'
 
         if self.state == 'ENTER':
@@ -1119,11 +1021,6 @@ class DeliverController:
             if along >= self.enter_to:
                 if not self.bay.walls_both_sides(pose, points, self.carry_x):
                     # never let go outside the bay: the walls must be there on both sides
-                    # not in the bay: maybe our own position is off (SLAM lost track) - look for the bay's
-                    # U shape anywhere in the scan, and line up on what we SEE
-                    if self._relocated < 2 and self.bay.find_globally(pose, points, self.carry_x):
-                        self._relocated += 1
-                        self.message = 'the bay was not where I thought: found it with the LiDAR'
                     self._realigns += 1
                     if self._realigns > 2:
                         self.state, self.message = FAILED, 'cannot confirm the bay walls - not releasing it'
@@ -1135,17 +1032,6 @@ class DeliverController:
                     return -0.15, 0.0, None
                 self.state, self.message, self._sent = 'RELEASE', 'inside, walls on both sides: releasing it', False
                 return 0.0, 0.0, None
-            # big sphere: 0.6 m wide (wings 0.74 m) through a 1.0 m opening - only ~13 cm to spare each side.
-            # Just before it reaches the opening it must be centred, or the wall end scrapes it out sideways.
-            front = along + SEAT_X[self.target] + RADIUS[self.target]
-            if self.target == 'large_sphere' and -0.30 < front < -0.05 and \
-                    abs(across - self.across) > self.GATE_TOL and self._gate_tries < 2:
-                self._gate_tries += 1                     # (after 2 tries it carries on, as before this check)
-                self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
-                                 carry_x=self.carry_x, max_turn=self.goto.max_turn)
-                self.state = 'REALIGN'
-                self.message = f'{100 * abs(across - self.across):.0f} cm off-centre at the opening: backing out to line up'
-                return -0.15, 0.0, None
             err = wrap(self.bay.heading - yaw) - clamp(1.2 * (across - self.across), -0.25, 0.25)
             return 0.18, clamp(1.5 * err, -0.3, 0.3), None
 
@@ -1241,7 +1127,8 @@ class GoPlace:
 class Mission:
     """Fetch + deliver each target in turn (big sphere first, so they all fit in the bay).
 
-    An object that cannot be found is skipped.  An object lost on the way to the bay is fetched again
+    An object that cannot be fetched gets 2 tries, then the others are done first and it gets 2 more; only
+    then is it skipped.  One seen already inside the bay counts as delivered.  An object lost on the way to the bay is fetched again
     (after resetting the cage), at most ``retries`` times.
     """
 
@@ -1250,6 +1137,8 @@ class Mission:
         self.bay, self.lookouts, self.retries = bay, list(lookouts), retries
         self.delivered, self.skipped = [], []
         self._tries = {}
+        self._search_fails = {}              # failed fetches per object: 2 -> try the others first, 4 -> give up
+        self._already_in = None              # the target was seen already inside the bay
         self._hint = hint                    # where the first target was last seen (a click in RViz)
         self._spot = None
         self.current = None
@@ -1293,7 +1182,7 @@ class Mission:
                 if math.hypot(spot[0] - est[0], spot[1] - est[1]) < 0.3:
                     continue
                 h = math.atan2(spot[1] - est[1], spot[0] - est[0])
-            back = (est[0] - math.cos(h) * PICKUP_BACK, est[1] - math.sin(h) * PICKUP_BACK)
+            back = (est[0] - math.cos(h) * LINEUP_BACK, est[1] - math.sin(h) * LINEUP_BACK)
             carry_ok = self.on_bay_line(est) or self.corridor_clear(est, spot, map_points, r + 0.20, own)
             lineup_ok = self.corridor_clear(back, est, map_points, 0.36, own)
             if carry_ok and lineup_ok:
@@ -1307,6 +1196,8 @@ class Mission:
             approach = self._pickup_heading
         self.current = FetchController(self.todo[0], lookouts=self.lookouts, hint=self._hint, approach_fn=approach)
         self._hint = None
+
+    MAX_FETCH_TRIES = 4
 
     def _next(self):
         if not self.todo:
@@ -1338,7 +1229,10 @@ class Mission:
 
     def observe_object(self, name, pose, rel_xy, now):
         if isinstance(self.current, FetchController) and self.bay.contains(to_map(pose, rel_xy)):
-            return          # already in the bay: never go fetching inside it (walls all round - it tipped there)
+            # already in the bay (e.g. pushed in by accident): never go fetching inside it - it is delivered
+            if name == self.current.target and self.current.state not in ('CAGE', 'VERIFY', DONE, FAILED):
+                self._already_in = name
+            return
         if isinstance(self.current, (FetchController, DeliverController)) and name == self.current.target:
             self.current.observe(pose, rel_xy, now)
 
@@ -1347,6 +1241,14 @@ class Mission:
 
     def step(self, pose, now, cage_state='', points=(), cargo=''):
         if self.current is None:
+            return 0.0, 0.0, None
+        if self._already_in and self.todo and self._already_in == self.todo[0]:
+            name, self._already_in = self.todo.pop(0), None
+            self.delivered.append(name)
+            if name not in self.bay.contents:
+                self.bay.contents.append(name)
+            self.message = f'the {name.replace("_", " ")} is already in the bay'
+            self._next()
             return 0.0, 0.0, None
         out = self.current.step(pose, now, cage_state, points, cargo)
         self.message = self.current.message
@@ -1375,7 +1277,17 @@ class Mission:
                     self._next()
             elif isinstance(cur, (DeliverController, CageReset)):
                 self.state, self.message, self.current = FAILED, cur.message, None
-            else:
-                self.skipped.append(self.todo.pop(0))
+            else:                                       # the fetch failed (not found, net blocked, ...)
+                name = self.todo[0]
+                n = self._search_fails.get(name, 0) + 1
+                self._search_fails[name] = n
+                if n >= self.MAX_FETCH_TRIES:
+                    self.skipped.append(self.todo.pop(0))
+                    self.message = f'{cur.message}: giving up on the {name.replace("_", " ")} after {n} tries'
+                elif n % 2 == 0 and len(self.todo) > 1:
+                    self.todo.append(self.todo.pop(0))  # two tries: do the others first, come back to it later
+                    self.message = f'{cur.message}: trying the others first, will come back to it'
+                else:
+                    self.message = f'{cur.message}: trying again (try {n + 1} of {self.MAX_FETCH_TRIES})'
                 self._next()
         return out

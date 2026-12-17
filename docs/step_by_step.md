@@ -412,7 +412,7 @@ Keeping the logic in plain-Python files with no ROS imports is deliberate: you c
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
 unzip -o /mnt/c/Users/aksra/Downloads/step3_webslinger.zip
-python3 -m pytest test/ -v                 # 15 passed  (sudo apt install python3-pytest if missing)
+python3 -m pytest test/ -v                 # 99 passed  (sudo apt install python3-pytest if missing)
 
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
@@ -656,6 +656,23 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   * stricter release check: two real walls (lines ≥ 0.4 m) the bay's width apart.
 
   The robot model (URDF) and the cage sequencer are exactly as in e28eb97.
+* **v9b: search and approach.**
+  * **Not giving up too early:** a failed fetch used to skip the object for good. Now: 2 tries, then the other
+    objects first, then 2 more tries (4 in all) before "not found".
+  * **Already in the bay = delivered:** in one random layout the small sphere had been pushed into the bay by
+    accident. The robot never fetches from inside the bay, so it searched the arena 4 times and reported it
+    "not found". Seen inside the bay, it now counts as delivered.
+  * **Big sphere pushed instead of caged:** a 1 kg ball keeps rolling if it is bumped. The drive-in behind it now
+    keeps tracking it with the camera until 0.7 m away, creeps the last 20 cm at 5 cm/s, and no longer drives
+    4 cm past the seated point on purpose. The route to the line-up point goes round the sphere via a waypoint
+    1 m to the side if the straight way would pass within 0.75 m of it.
+* **v10: back to e28eb97's bay logic.** In Gazebo the later bay-shape search and its extra checks could latch onto
+  the wrong shape and send the robot "lining up again" away from the bay. v10 finds, enters and checks the bay
+  exactly as e28eb97 did. It keeps only separate fixes: line-up without circling (fixed target, 30 s), search
+  retries (2 tries, the others, 2 more) and already-in-bay = delivered, LiDAR slip detection, speed gear and
+  console speed, `X`/`Z`, bay outline in RViz, the bay's direction anchored to the map, and the stricter release
+  check (two real walls the bay's width apart). From the last video: with something caged, the stall rescue now
+  only reverses (straight, then a gentle curve). The forward arcs and spins could shake the big sphere loose.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
@@ -835,7 +852,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 96 passed
+python3 -m pytest test -q                     # 99 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
