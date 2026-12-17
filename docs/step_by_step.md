@@ -596,6 +596,20 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   the physics engine then pushed it out the *far* side ("tunnelling"). The collision plates are now 3 cm thick,
   thickened **away** from the object, so the object-side faces and all clearances are unchanged (footprint check:
   net 11–12 mm, wings 8 mm, as before). The visuals stay thin. Stowed footprint 0.429 × 0.478 m, still inside 0.5 m.
+* **It circled the big sphere for minutes (fixed, from a screen recording).** While lining up behind the big sphere,
+  the target point was re-aimed at every new camera sighting. In Gazebo the robot brushed the sphere going round
+  it, the sphere moved, the point moved, and the robot went round again (4½ minutes in the video). The give-up
+  timer was 90 *simulated* seconds, which at Gazebo's ~20 % speed is 7+ real minutes. Now:
+  * the line-up point is fixed when it is planned, 1.0 m behind the sphere (more room to go round);
+  * on arrival, if the camera says the sphere moved more than 20 cm, it re-plans (at most twice);
+  * it gives up after 30 s and comes in directly.
+
+  The test arena now lets the robot body push loose objects, as Gazebo does.
+* **"It didn't recognise the bay" (cause found).** In the same long session SLAM had lost track of the robot's
+  position: the console said `at the bay entrance` while the robot stood elsewhere. Circling and bumping a big
+  sphere beside the robot (it fills the LiDAR's view and moves) is hard on SLAM. The release check did its job:
+  `no bay walls beside me`, so it never let go outside the bay. **Relaunch between test runs.** `Z` drives home
+  but does not reset SLAM.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
@@ -775,7 +789,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 88 passed
+python3 -m pytest test -q                     # 89 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal

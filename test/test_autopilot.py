@@ -43,6 +43,7 @@ class Arena:
         self.solid = solid             # walls really stop the robot (instead of only being recorded as hits)
         self.drift = 0.0               # sideways slide of the caged object in the cage (m)
         self.phantom = 0               # this many cage attempts "close" while the object rolls away
+        self.nudges = 0                # steps in which the robot body pushed a loose object
         self.pose = [0.0, 0.0, 0.0]
         self.obj = {k: list(v) for k, v in (objects or OBJECTS).items()}
         self.pillars = pillars
@@ -148,6 +149,19 @@ class Arena:
             if name == self.caged or (rx < SEAT_X[name] and rx > 0 and abs(ry) < 0.22):
                 rx, ry = SEAT_X[name], (self.drift if name == self.caged else ry * 0.9)    # pushed by the V
                 self.obj[name] = [x + c * rx - s * ry, y + s * rx + c * ry]
+        # the robot BODY shoves loose objects out of its way (as in Gazebo - v8 circled the big sphere
+        # because each brush moved it); count the nudges
+        for name, p in self.obj.items():
+            if name == self.caged:
+                continue
+            dx, dy = p[0] - x, p[1] - y
+            d = math.hypot(dx, dy)
+            if self.rel(p)[0] > 0.13:
+                continue                               # in front: the V handles that (above)
+            if 1e-6 < d < 0.24 + RAD[name]:
+                k = (0.24 + RAD[name]) / d
+                self.obj[name] = [x + dx * k, y + dy * k]
+                self.nudges += 1
         # collisions: robot body (circle 0.24 m) and the caged object against pillars and walls
         bodies = [(x, y, 0.24)]
         if self.caged:
@@ -403,7 +417,7 @@ def test_sphere_that_rolls_back_out_of_the_bay_is_fetched_again():
         if not rolled['done'] and isinstance(cur, DeliverController) and cur.target == 'small_sphere' \
                 and cur.state == 'EXIT':
             rolled['done'] = True
-            a.obj['small_sphere'] = [4.0, 0.6]     # in front of the opening
+            a.obj['small_sphere'] = [3.9, -0.15]   # in front of the opening, beside the reversing lane
     mission = Mission(['small_sphere'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
     run(mission, arena, 1500, event=roll_out)
     assert rolled['done']
@@ -563,6 +577,27 @@ def test_camera_misjudging_a_half_hidden_caged_sphere_does_not_make_it_let_go():
     run(ctl, arena, 300, event=bogus_far_sighting)
     assert ctl.state == DONE and not ctl.lost, ctl.message
     assert in_bay(arena.obj['large_sphere'], 0.30)
+
+
+def test_big_sphere_bumped_while_lining_up_does_not_make_it_circle():
+    # video: it circled the big sphere for minutes, chasing a line-up point that moved every time it brushed it
+    arena = Arena(objects={'large_sphere': OBJECTS['large_sphere']})
+    mission = Mission(['large_sphere'], Bay.from_world(**BAY), lookouts=LOOKOUTS)
+    seen = {'bumped': False, 'lineup_time': 0.0}
+
+    def bump(a, m, t):
+        cur = m.current
+        if isinstance(cur, FetchController) and cur.state == 'WALL_LINEUP':
+            seen['lineup_time'] += 0.05
+            if not seen['bumped'] and seen['lineup_time'] > 3.0:
+                seen['bumped'] = True                          # knocked 0.4 m sideways
+                ox, oy = a.obj['large_sphere']
+                a.obj['large_sphere'] = [ox, oy + 0.4]
+    run(mission, arena, 2500, event=bump)
+    assert seen['bumped']
+    assert mission.state == DONE and mission.delivered == ['large_sphere'], (mission.phase, mission.message)
+    assert in_bay(arena.obj['large_sphere'], 0.30) and not arena.hits
+    assert seen['lineup_time'] < 3 * 30.0 + 10                  # bounded: never circles for minutes
 
 
 def test_tilt_angle_from_the_imu():

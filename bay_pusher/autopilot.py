@@ -129,6 +129,8 @@ def standoff(pose, target, dist):
 WALL_GAP = 0.20      # less floor than this behind the object (along the approach): no room to drop the net
 WALL_CLEAR = 0.27    # robot centre at least this far from the wall when it drives along it
 LINEUP_BACK = 0.80   # line up this far before the object
+PICKUP_BACK = 1.00   # big sphere: line up this far behind it (room to drive round it without brushing it)
+LINEUP_GIVE_UP = 30.0   # s (simulated) to reach the line-up point, else come in directly
 
 
 def wall_behind(obj, r, points):
@@ -470,7 +472,7 @@ class FetchController:
         self.hint = hint
         self.approach_fn = approach_fn         # est -> heading to come in on (big sphere: the way it will be carried)
         self.approach_heading = None
-        self._lineup_t = None
+        self._lineup_t, self._plan_est, self._replans = None, None, 0
         self._rel, self._rel_t = None, None     # latest camera sighting (robot frame), even close up
         self._t_caged, self._sent_release = None, False
         self._reaims = 0
@@ -555,8 +557,10 @@ class FetchController:
             self._wall = dict(D=D, N=N, offset=0.0, side=1.0, approach=True)
             self._wall_checked = True
             ex, ey = self.est
-            self._lineup = GoTo((ex - D[0] * LINEUP_BACK, ey - D[1] * LINEUP_BACK), heading=h, max_speed=0.3)
-            self._lineup_t = now
+            # the goal is fixed here, NOT re-aimed at every new sighting: in Gazebo the robot brushes the sphere
+            # going round it, the sphere shifts, and a goal that follows it keeps the robot circling (video)
+            self._lineup = GoTo((ex - D[0] * PICKUP_BACK, ey - D[1] * PICKUP_BACK), heading=h, max_speed=0.3)
+            self._lineup_t, self._plan_est, self._replans = now, (ex, ey), 0
             self.state, self.message = 'WALL_LINEUP', 'lining up behind it, facing the way it will be carried'
             return 0.0, 0.0, None
 
@@ -584,15 +588,17 @@ class FetchController:
 
         if self.state == 'WALL_LINEUP':
             if self._wall.get('approach'):
-                D = self._wall['D']                       # follow the latest camera estimate
-                self._lineup.goal = (self.est[0] - D[0] * LINEUP_BACK, self.est[1] - D[1] * LINEUP_BACK)
-                if now - self._lineup_t > 90.0:           # can't get there (a pillar / wall): come in directly
+                if now - self._lineup_t > LINEUP_GIVE_UP:  # can't get there (a pillar, it moved): come in directly
                     self.approach_fn, self._wall = None, None
                     self.state, self.message = 'TURN', 'cannot line up behind it: coming in directly'
                     return 0.0, 0.0, None
             out = self._lineup.step(pose, now, points)
             if not self._lineup.done:
                 return out
+            if self._wall.get('approach') and self._replans < 2 and \
+                    math.hypot(self.est[0] - self._plan_est[0], self.est[1] - self._plan_est[1]) > 0.20:
+                self._replan_lineup(now)                  # it was bumped while we went round: line up again
+                return 0.0, 0.0, None
             self.state, self.message = 'WALL_IN', 'driving along the wall into it'
 
         if self.state == 'WALL_IN':
@@ -673,7 +679,9 @@ class FetchController:
         if self.state == 'BACKOFF':
             if math.hypot(x - self._mark[0], y - self._mark[1]) >= self._todo:
                 self._wall_checked = True                 # keep the plan we had (along the wall or not)
-                if self._wall is not None:
+                if self._wall is not None and self._wall.get('approach'):
+                    self._replan_lineup(now)
+                elif self._wall is not None:
                     self._lineup = GoTo(self._lineup.goal, heading=self._lineup.heading, max_speed=0.2)
                     self.state, self.message = 'WALL_LINEUP', 'lining up along the wall again'
                 else:
@@ -681,6 +689,16 @@ class FetchController:
                 return 0.0, 0.0, None
             return -p['min_speed'], 0.0, None
         return 0.0, 0.0, None
+
+    def _replan_lineup(self, now):
+        """Line up behind the object again, from where the camera sees it NOW (same heading)."""
+        D = self._wall['D']
+        ex, ey = self.est
+        self._lineup = GoTo((ex - D[0] * PICKUP_BACK, ey - D[1] * PICKUP_BACK), heading=self.approach_heading,
+                            max_speed=0.3)
+        self._lineup_t, self._plan_est = now, (ex, ey)
+        self._replans += 1
+        self.state, self.message = 'WALL_LINEUP', 'it moved: lining up behind it again'
 
     def _start_cage(self, why, now=None, pose=None):
         # last look before dropping the net: if the camera sees it off to one side, back off and re-aim instead
@@ -1103,7 +1121,7 @@ class Mission:
                 if math.hypot(spot[0] - est[0], spot[1] - est[1]) < 0.3:
                     continue
                 h = math.atan2(spot[1] - est[1], spot[0] - est[0])
-            back = (est[0] - math.cos(h) * LINEUP_BACK, est[1] - math.sin(h) * LINEUP_BACK)
+            back = (est[0] - math.cos(h) * PICKUP_BACK, est[1] - math.sin(h) * PICKUP_BACK)
             carry_ok = self.on_bay_line(est) or self.corridor_clear(est, spot, map_points, r + 0.20, own)
             lineup_ok = self.corridor_clear(back, est, map_points, 0.36, own)
             if carry_ok and lineup_ok:
