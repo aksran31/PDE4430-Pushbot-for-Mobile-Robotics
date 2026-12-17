@@ -243,7 +243,7 @@ def test_release_and_tuck_keys_stop_the_robot():
     k.press('w', 0)
     assert k.press('r', 0) == 'release' and k.twist(0) == (0.0, 0.0)
     assert k.press('T', 0) == 'stow' and k.twist(0) == (0.0, 0.0)
-    assert k.press('x', 0) is None
+    assert k.press('j', 0) is None          # an unused key does nothing
 
 
 def test_autopilot_keys_and_taking_control_back():
@@ -338,3 +338,15 @@ def test_a_blocked_wing_does_not_stop_the_cage():
     cage, joints, wings = WebCage(), FakeCage(), FakeWings(stop_at=1.2)      # a wall half-way through the swing
     states, _ = run_web(cage, joints, wings, 'cage_large')
     assert states[-1].startswith(CAGED_LARGE) and 'blocked' in states[-1]
+
+
+def test_z_key_asks_for_a_restart_and_stops_the_robot():
+    k = DriveKeys()
+    k.press('w', 0.0)
+    assert k.press('z', 0.1) == 'tool:restart' and k.twist(0.1) == (0.0, 0.0)
+
+
+def test_x_key_asks_for_a_shuffle_and_stops_the_robot():
+    k = DriveKeys()
+    k.press('w', 0.0)
+    assert k.press('x', 0.1) == 'tool:shuffle' and k.twist(0.1) == (0.0, 0.0)

@@ -9,8 +9,10 @@ Publishes /cmd_vel (geometry_msgs/TwistStamped, 20 Hz - paused while the autopil
 /web_cage/command and /autopilot/command (std_msgs/String).  Shows /web_cage/state and /autopilot/state.
 The key logic itself is in console_keys.py (unit-tested).
 """
+import random
 import select
 import shutil
+import subprocess
 import sys
 import termios
 import time
@@ -41,6 +43,9 @@ HELP = """\
    1 small sphere  2 big sphere  3 cylinder
    4 all three     5 go to bay   0 go home
    drive key / space = stop the autopilot
+ TEST (the world's own object spawner)
+   X  shuffle the objects (press 0 first)
+   Z  restart: objects back, cage in, go home
  RVIZ CLICKS
    2D Goal Pose   drive there, face the arrow
    Publish Point  on an object: deliver it
@@ -112,11 +117,49 @@ class SpideyConsole(Node):
             self.auto_pub.publish(String(data='cancel'))
             self.auto_state = 'CANCELLED | driver took over'
         cmd = self.keys.press(key, self.wall_time())
-        if cmd and cmd.startswith('auto:'):
+        if cmd == 'tool:shuffle':
+            self.shuffle()
+        elif cmd == 'tool:restart':
+            self.restart()
+        elif cmd and cmd.startswith('auto:'):
             self.auto_pub.publish(String(data=cmd[5:]))
         elif cmd:
             self.cage_pub.publish(String(data=cmd))
         self.show()
+
+    def respawn(self, layout, seed=None):
+        """Run the world's spawner (assessment_bay spawn_objects.py): it removes the three objects and places them
+        again.  Output goes to /tmp/spidey_spawn.log so the console screen stays clean."""
+        args = ['ros2', 'run', 'assessment_bay', 'spawn_objects.py', '--ros-args', '-p', f'layout:={layout}']
+        if seed is not None:
+            args += ['-p', f'seed:={seed}']
+        with open('/tmp/spidey_spawn.log', 'a') as log:
+            subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def restart(self):
+        """Back to the start of a trial: objects at their fixed positions, the autopilot forgets everything,
+        the cage tucks in and the robot drives home (driving, not teleporting - SLAM keeps its map)."""
+        self.auto_pub.publish(String(data='forget'))
+        self.cage_pub.publish(String(data='stow'))
+        try:
+            self.respawn('fixed')
+            self.auto_pub.publish(String(data='go_home'))
+            self.auto_state = 'RESTART | objects back at their start positions, driving home'
+        except OSError as e:
+            self.auto_state = f'RESTART FAILED | {e}'
+
+    def shuffle(self):
+        """Respawn the three objects at a random layout with the WORLD's own spawner (assessment_bay
+        spawn_objects.py, layout:=random - it keeps them clear of walls, pillars, the bay and the start pad),
+        and tell the autopilot to forget where they were.  A test tool, like moving the objects by hand: the
+        robot still has to find them with its camera."""
+        seed = random.randrange(100000)
+        self.auto_pub.publish(String(data='forget'))
+        try:
+            self.respawn('random', seed)
+            self.auto_state = f'SHUFFLED | random layout, seed {seed} (repeat it: layout:=random seed:={seed})'
+        except OSError as e:
+            self.auto_state = f'SHUFFLE FAILED | {e}'
 
     def show(self):
         """Redraw the two status lines IN PLACE under the help text (nothing scrolls away)."""

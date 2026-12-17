@@ -39,6 +39,7 @@ CAGE_KEYS = {'c': 'cage_small', 'b': 'cage_large', 'r': 'release', 't': 'stow'}
 CREEP_KEYS = ()                         # (v4 crept forward while caging; the v5 pull-in cage needs no creep)
 AUTO_KEYS = {'1': 'deliver_small', '2': 'deliver_large', '3': 'deliver_cylinder', '4': 'deliver_all',
              '5': 'go_bay', '0': 'go_home'}
+TOOL_KEYS = {'x': 'shuffle', 'z': 'restart'}   # test tools: objects at random / back to the start, robot home
 REVERSE_SCALE = 0.7                     # reverse a little slower than forward
 CREEP_SPEED = 0.04                      # m/s while the cage closes (keys C / B)
 CREEP_MAX_TIME = 8.0                    # s: never creep longer than this, whatever happens
@@ -57,7 +58,7 @@ class DriveKeys:
 
     def press(self, key, now):
         """Handle one key.  Returns None, a cage command ('cage_small' / 'cage_large' / 'release' / 'stow'),
-        or an autopilot command prefixed 'auto:' ('auto:deliver_large' ...)."""
+        an autopilot command prefixed 'auto:' ('auto:deliver_large' ...) or a tool prefixed 'tool:'."""
         key = key.lower() if len(key) == 1 else key
         if key in DRIVE_KEYS:
             self._creep_since = None         # any drive key takes over from the creep
@@ -76,6 +77,9 @@ class DriveKeys:
         elif key in AUTO_KEYS:
             self.stop()                      # the autopilot drives from now on
             return 'auto:' + AUTO_KEYS[key]
+        elif key in TOOL_KEYS:
+            self.stop()
+            return 'tool:' + TOOL_KEYS[key]
         return None
 
     @staticmethod

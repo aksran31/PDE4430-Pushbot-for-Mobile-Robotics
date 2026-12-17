@@ -9,6 +9,8 @@ Commands on /autopilot/command (std_msgs/String) - spidey_console keys 1-5 and 0
     go_bay                                             drive to the bay entrance and face it
     go_home                                            drive back to the start pad and face the way it started
     cancel                                             stop now
+    forget                                             the objects were moved (console X): forget where they
+                                                       were and what is in the bay
 
 Clicks in RViz (toolbar):
     2D Goal Pose   click + drag on the floor   -> drive there and face the arrow
@@ -311,6 +313,12 @@ class AutoPilot(Node):
                 self.job = None
                 self.send(0.0, 0.0)
                 self.publish_state('CANCELLED | driver took over')
+            return
+        if cmd == 'forget':
+            self.job = None
+            self.send(0.0, 0.0)
+            self.bay.contents, self.known = [], {}
+            self.publish_state('IDLE | objects shuffled: forgot where they were')
             return
         if self.pose is None:
             self.get_logger().warn('no pose yet - is the simulation running?')

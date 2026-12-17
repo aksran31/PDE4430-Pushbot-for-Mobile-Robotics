@@ -591,6 +591,15 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   wings are back to 4 N·m (~13 N at the tip, well under the ~27 N that would tip the robot).
 * **Slow simulation.** Gazebo ran at ~15 % of real time in WSL (software rendering of the camera and LiDAR). The
   camera now renders 10 images/s instead of 15. The autopilot doesn't need more.
+* **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
+  (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
+  (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
+  cage tucks in and the robot *drives* home (no teleporting, so SLAM keeps its map). Both tell the autopilot to
+  forget where the objects were, so it has to find them again with the camera.
+* **Random layouts (simulated arena, the world's own placement rules, 30 seeds):** all three objects delivered in
+  26 of 30, no collisions in 29. The misses are the big sphere picked up hemmed in by pillars with no straight
+  way out (seeds 15, 17, 20), and the cylinder not found once (seed 30). These need a real path planner
+  (e.g. A* on the SLAM map), which is the next step.
 * The angles are computed, not guessed: `cage_geometry.wing_closed_dir()` finds the angle at which the wing is 8 mm
   from the sphere, and the tests check that the swing from folded to closed never passes through the sphere.
 
@@ -761,7 +770,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 86 passed
+python3 -m pytest test -q                     # 88 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal
