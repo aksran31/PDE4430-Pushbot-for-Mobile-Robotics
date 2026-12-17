@@ -44,11 +44,22 @@ class Arena:
         self.drift = 0.0               # sideways slide of the caged object in the cage (m)
         self.phantom = 0               # this many cage attempts "close" while the object rolls away
         self.nudges = 0                # steps in which the robot body pushed a loose object
+        self.pose_error = None         # (dx, dy, dyaw): the robot's BELIEVED pose is off by this (confused SLAM)
+
         self.pose = [0.0, 0.0, 0.0]
         self.obj = {k: list(v) for k, v in (objects or OBJECTS).items()}
         self.pillars = pillars
         self.cage_state, self.caged, self._pending = 'STOWED | ready', None, None
         self.hits = []
+
+    def reported_pose(self):
+        """The pose the controller is told: the true pose, or a wrong one (rotated + shifted map)."""
+        if self.pose_error is None:
+            return tuple(self.pose)
+        dx, dy, dw = self.pose_error
+        x, y, yaw = self.pose
+        c, s = math.cos(dw), math.sin(dw)
+        return (c * x - s * y + dx, s * x + c * y + dy, yaw + dw)
 
     # sensors -----------------------------------------------------------------------------------
     def rel(self, p):
@@ -180,9 +191,9 @@ def run(controller, arena, seconds, dt=0.05, event=None):
     while t < seconds and controller.state not in (DONE, FAILED):
         for name, rel in arena.camera().items():
             if isinstance(controller, Mission):
-                controller.observe_object(name, tuple(arena.pose), rel, t)
+                controller.observe_object(name, arena.reported_pose(), rel, t)
             elif isinstance(controller, (FetchController, DeliverController)) and name == controller.target:
-                controller.observe(tuple(arena.pose), rel, t)
+                controller.observe(arena.reported_pose(), rel, t)
         points = arena.lidar()
         cargo = ''
         carrying = getattr(controller, 'carrying', None) or (
@@ -190,7 +201,7 @@ def run(controller, arena, seconds, dt=0.05, event=None):
         if carrying:                       # what the cargo monitor in the ROS node would report
             cam = [arena.caged] if arena.caged else []
             cargo = 'OK' if cargo_present(carrying, points, cam) else 'LOST'
-        lin, ang, cmd = controller.step(tuple(arena.pose), t, arena.cage_state, points, cargo)
+        lin, ang, cmd = controller.step(arena.reported_pose(), t, arena.cage_state, points, cargo)
         arena.command(cmd, t)
         arena.move(lin, ang, dt, t)
         if event:
@@ -359,14 +370,28 @@ def test_delivery_works_even_when_the_bay_map_is_30cm_off():
     assert in_bay(arena.obj['small_sphere'], 0.1) and not arena.hits, (arena.obj, arena.hits[:3])
 
 
-def test_never_releases_outside_the_bay():
-    # the "map" is 1.5 m wrong (beyond any correction): the robot must refuse to let go
+def test_bay_found_by_its_shape_when_the_map_is_1_5_m_wrong():
+    # the "map" is 1.5 m wrong (beyond the 0.4 m wall correction): the LiDAR finds the bay's U shape instead
     arena = Arena(objects={'small_sphere': (1.747, 0.3)})
     arena.pose = [1.5, 0.3, 0.0]
     arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
     ctl = DeliverController('small_sphere', Bay.from_world(**dict(BAY, opening_world=(1.5, 1.6))))
     run(ctl, arena, 400)
-    assert ctl.state == FAILED and 'not releasing' in ctl.message
+    assert ctl.state == DONE, ctl.message
+    assert in_bay(arena.obj['small_sphere'], 0.10) and not arena.hits
+
+
+def test_never_releases_outside_the_bay():
+    # told the bay is somewhere else entirely, with the real one out of LiDAR range: refuse and keep it caged
+    arena = Arena(objects={'small_sphere': (0.0, 0.0)})
+    arena.pose = [0.3, 2.6, -math.pi / 2]                     # map frame: south-west part of the arena
+    arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
+    arena.obj['small_sphere'] = [0.3, 2.6 - SEAT_X['small_sphere']]
+    # a fake bay in the far north-west corner (its staging point is >4.5 m from every real bay wall)
+    ctl = DeliverController('small_sphere', Bay.from_world(**dict(BAY, opening_world=(-3.3, -3.6),
+                                                                   into_bay_heading_world=-math.pi / 2)))
+    run(ctl, arena, 400)
+    assert ctl.state == FAILED and ('lost track' in ctl.message or 'not releasing' in ctl.message), ctl.message
     assert arena.caged == 'small_sphere'             # still in the cage, not dumped somewhere
 
 
@@ -654,6 +679,51 @@ def test_lopsided_wall_scans_cannot_turn_the_bay_round():
     entrance = bay.point(-1.3, 0.0)
     map_entrance = Bay.from_world(**BAY).point(-1.3, 0.0)
     assert math.dist(entrance, map_entrance) < 0.5            # "the bay entrance" stays in front of the bay
+
+
+def test_big_sphere_slipping_out_where_the_camera_cannot_see_it_is_noticed():
+    # screenshot: it scraped off on a bay wall end and the robot went on "releasing" an empty cage
+    arena = Arena(objects={'large_sphere': (0, 0)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    arena.obj['large_sphere'] = [1.5 + SEAT_X['large_sphere'], 0.3]
+    ctl = DeliverController('large_sphere', Bay.from_world(**BAY))
+
+    def slip_behind(a, c, t):
+        if 3.0 < t < 3.06:                                   # out sideways and behind: invisible to the camera
+            a.caged = None
+            a.obj['large_sphere'] = [a.pose[0] - 1.2, a.pose[1] + 0.9]
+    run(ctl, arena, 300, event=slip_behind)
+    assert ctl.state == FAILED and ctl.lost and 'LiDAR' in ctl.message, ctl.message
+
+
+def test_big_sphere_off_centre_at_the_opening_backs_out_instead_of_scraping_in():
+    arena = Arena(objects={'large_sphere': (0, 0)})
+    bay = Bay.from_world(**BAY)
+    x, y = bay.point(-0.88, 0.15)                            # 15 cm off-centre, sphere just short of the opening
+    arena.pose = [x, y, bay.heading]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    arena.obj['large_sphere'] = [x + SEAT_X['large_sphere'], y]
+    ctl = DeliverController('large_sphere', bay)
+    from bay_pusher.autopilot import GoTo
+    ctl.state, ctl.goto = 'ENTER', GoTo(bay.point(-1.3, 0.0), carry_x=0.765)
+    states = []
+    run(ctl, arena, 300, event=lambda a, c, t: states.append((c.state, c.message)))
+    assert any(st == 'REALIGN' and 'off-centre at the opening' in m for st, m in states)   # backed out
+    assert ctl.state == DONE, ctl.message
+    assert in_bay(arena.obj['large_sphere'], 0.30) and not arena.hits, arena.hits[:3]
+
+
+def test_robot_that_has_lost_track_of_its_position_still_finds_the_bay():
+    # SLAM confused: the robot believes it is 0.9 m and 25 deg away from where it really is
+    arena = Arena(objects={'small_sphere': (1.747, 0.3)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
+    arena.pose_error = (0.6, -0.7, math.radians(25))
+    ctl = DeliverController('small_sphere', Bay.from_world(**BAY))
+    run(ctl, arena, 500)
+    assert ctl.state == DONE, ctl.message
+    assert in_bay(arena.obj['small_sphere'], 0.10) and not arena.hits, arena.hits[:3]
 
 
 def test_tilt_angle_from_the_imu():

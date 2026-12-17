@@ -862,6 +862,80 @@ class Bay:
         self.heading = wrap(self.map_heading + turned)
         return True
 
+    def _scan_points(self, pose, rel_points, carry_x, max_range=4.0):
+        return np.array([to_map(pose, q) for q in rel_points
+                         if math.hypot(*q) < max_range and
+                         not (carry_x and 0.0 < q[0] < carry_x + 0.08 and abs(q[1]) < 0.36)]).reshape(-1, 2)
+
+    def walls_seen(self, pose, rel_points, carry_x=0.0, tol=0.08):
+        """How many scan points lie on each of the three bay walls where we THINK the bay is: (left, right, back)."""
+        pts = self._scan_points(pose, rel_points, carry_x)
+        if len(pts) == 0:
+            return 0, 0, 0
+        b = self.to_bay(pts)
+        a, c = b[:, 0], b[:, 1]
+        on_side = (a > -0.05) & (a < self.WALL_LEN + 0.05)
+        left = int(np.count_nonzero(on_side & (np.abs(c - self.SIDE_Y) < tol)))
+        right = int(np.count_nonzero(on_side & (np.abs(c + self.SIDE_Y) < tol)))
+        back = int(np.count_nonzero((np.abs(a - self.BACK_X) < tol) & (np.abs(c) < self.SIDE_Y + 0.05)))
+        return left, right, back
+
+    def find_globally(self, pose, rel_points, carry_x=0.0):
+        """Look for the bay ANYWHERE in the scan (any position within 3.5 m, any direction) by its unique shape:
+        two parallel walls 1.1 m apart joined by a back wall.  Used when the bay is not where the map says,
+        i.e. the robot's own position estimate has gone wrong (SLAM lost track).  On a clear match the bay
+        estimate - and its anchor - move there; the robot then works relative to what it SEES.
+        Returns True if the bay was found."""
+        pts = self._scan_points(pose, rel_points, carry_x)
+        if len(pts) < 40:
+            return False
+        if len(pts) > 160:
+            pts = pts[np.linspace(0, len(pts) - 1, 160).astype(int)]
+        rx, ry = pose[0], pose[1]
+        best = (0, None)
+        for h in np.arange(-math.pi, math.pi, math.radians(5)):            # coarse: every 5 deg, 0.15 m
+            u, v = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
+            pa, pc = pts @ u, pts @ v
+            ra, rc = rx * u[0] + ry * u[1], rx * v[0] + ry * v[1]
+            grid = np.arange(-3.5, 3.51, 0.15)
+            oa, oc = (ra + grid)[:, None, None], (rc + grid)[None, :, None]
+            d = self.wall_distance(pa[None, None, :] - oa, pc[None, None, :] - oc)
+            score = np.count_nonzero(d < 0.10, axis=2)
+            i, j = np.unravel_index(np.argmax(score), score.shape)
+            if score[i, j] > best[0]:
+                best = (int(score[i, j]), (h, float(oa[i, 0, 0]), float(oc[0, j, 0])))
+        if best[1] is None:
+            return False
+        h0, oa0, oc0 = best[1]
+        fine = (0, None)                                                     # refine: 1 deg, 0.03 m
+        for h in h0 + np.radians(np.arange(-5, 5.1, 1.0)):
+            u, v = np.array([math.cos(h), math.sin(h)]), np.array([-math.sin(h), math.cos(h)])
+            pa, pc = pts @ u, pts @ v
+            # the coarse opening (in the coarse frame) expressed in this frame
+            ox = oa0 * math.cos(h0) - oc0 * math.sin(h0)
+            oy = oa0 * math.sin(h0) + oc0 * math.cos(h0)
+            g = np.arange(-0.18, 0.181, 0.03)
+            oa = (ox * u[0] + oy * u[1] + g)[:, None, None]
+            oc = (ox * v[0] + oy * v[1] + g)[None, :, None]
+            d = self.wall_distance(pa[None, None, :] - oa, pc[None, None, :] - oc)
+            score = np.count_nonzero(d < 0.06, axis=2)
+            i, j = np.unravel_index(np.argmax(score), score.shape)
+            if score[i, j] > fine[0]:
+                a_, c_ = float(oa[i, 0, 0]), float(oc[0, j, 0])
+                fine = (int(score[i, j]), (h, a_ * u[0] + c_ * v[0], a_ * u[1] + c_ * v[1]))
+        if fine[1] is None:
+            return False
+        h, ox, oy = fine[1]
+        trial = Bay((ox, oy), wrap(h), self.inner_width, self.inner_depth, self.strip_half)
+        left, right, back = trial.walls_seen(pose, rel_points, carry_x, tol=0.06)
+        if min(left, right, back) < 6 or left + right + back < 35:
+            return False                                                     # not clearly the bay's U shape
+        if sum(trial.walls_seen(pose, rel_points, carry_x)) < 1.5 * sum(self.walls_seen(pose, rel_points, carry_x)):
+            return False                                                     # no better than what we had
+        self.opening, self.heading = (ox, oy), wrap(h)
+        self.map_opening, self.map_heading = (ox, oy), wrap(h)               # re-anchor to what the LiDAR sees
+        return True
+
     def walls_both_sides(self, pose, rel_points, carry_x=0.0):
         """Does the LiDAR show a bay side wall on BOTH sides of the robot right now?  (Checked before release.)"""
         pts = [to_map(pose, q) for q in rel_points
@@ -922,6 +996,8 @@ class DeliverController:
     CHECK_TIME = 2.5
     STAGE_DIST = 1.3
     AWAY = 0.6                  # a sighting this far from where the caged object sits = it is not in the cage
+    LIDAR_LOST = 2.0            # s: the LiDAR stopped seeing the big sphere / cylinder in the V this long = lost
+    GATE_TOL = 0.06             # m: big sphere must be this close to the lane centre as it reaches the opening
 
     def __init__(self, target, bay, timeout=240.0, lined_up=False):
         self.target, self.bay, self.timeout = target, bay, timeout
@@ -945,6 +1021,8 @@ class DeliverController:
         self._seen = None
         self._t = None
         self._cargo = ''
+        self._lidar_saw_it, self._lidar_gone = False, None
+        self._relocated, self._pose, self._points = 0, None, ()
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
@@ -959,6 +1037,23 @@ class DeliverController:
                 self.message = f'the {self.target.replace("_", " ")} fell out - I can see it on the floor'
             self._away_at = now
 
+    def _bay_in_view(self, pose, points):
+        """From the staging point (1.3 m in front of the opening, facing in) the LiDAR must see all three walls."""
+        return min(self.bay.walls_seen(pose, points, self.carry_x)) >= 5
+
+    def _lost_the_bay(self):
+        """The bay is not where we think: our own position estimate has gone wrong (SLAM lost track).
+        Find the bay by its shape in the scan and go to its staging point again; give up after 2 tries."""
+        self._relocated += 1
+        if self._relocated <= 2 and self.bay.find_globally(self._pose, self._points, self.carry_x):
+            self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
+                             carry_x=self.carry_x, max_turn=self.goto.max_turn)
+            self.state, self.message = 'STAGE', 'the bay was not where I thought: found it with the LiDAR'
+            return 0.0, 0.0, None
+        self.state = FAILED
+        self.message = 'I have lost track of where I am (the bay is not where I think) - relaunch, or drive me to it'
+        return 0.0, 0.0, None
+
     def in_bay(self, p):
         along, across = self.bay.to_bay([p])[0]
         r = RADIUS[self.target]
@@ -970,6 +1065,19 @@ class DeliverController:
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
         self._cargo = cargo
+        self._pose, self._points = pose, points
+        # big sphere / cylinder: the LiDAR saw it in the V and now has not for LIDAR_LOST s = it really fell out
+        # (e.g. scraped off sideways on a bay wall end, out of the camera's view).  Only once the LiDAR has seen
+        # it in the cage at least once, so a LiDAR that never sees it can't make the robot give up.
+        if self.target in LIDAR_SEES and self.state in ('STAGE', 'ENTER', 'REALIGN'):
+            if cargo.startswith('OK'):
+                self._lidar_saw_it, self._lidar_gone = True, None
+            elif self._lidar_saw_it:
+                self._lidar_gone = now if self._lidar_gone is None else self._lidar_gone
+                if now - self._lidar_gone > self.LIDAR_LOST:
+                    self.state, self.lost = FAILED, True
+                    self.message = f'the {self.target.replace("_", " ")} fell out - the LiDAR no longer sees it in the cage'
+                    return 0.0, 0.0, None
         if now - self.start > self.timeout and self.state not in ('CHECK', 'TUCK'):
             self.state, self.message = FAILED, 'timed out on the way to the bay'
             return 0.0, 0.0, None
@@ -993,6 +1101,8 @@ class DeliverController:
             self.message = 'stuck: wiggling free' if self.goto.escaping else 'carrying it to the bay'
             if not self.goto.done:
                 return out
+            if not self._bay_in_view(pose, points):
+                return self._lost_the_bay()
             self.state, self.message = 'ENTER', 'lined up: driving into the bay'
 
         if self.state == 'ENTER':
@@ -1002,6 +1112,8 @@ class DeliverController:
             if along >= self.enter_to:
                 if not self.bay.walls_both_sides(pose, points, self.carry_x):
                     # never let go outside the bay: the walls must be there on both sides
+                    if self.bay.find_globally(pose, points, self.carry_x):
+                        self._relocated += 1
                     self._realigns += 1
                     if self._realigns > 2:
                         self.state, self.message = FAILED, 'cannot confirm the bay walls - not releasing it'
@@ -1013,6 +1125,19 @@ class DeliverController:
                     return -0.15, 0.0, None
                 self.state, self.message, self._sent = 'RELEASE', 'inside, walls on both sides: releasing it', False
                 return 0.0, 0.0, None
+            # big sphere: 0.6 m wide (wings 0.74 m) through a 1.0 m opening - only ~13 cm to spare each side.
+            # Just before it reaches the opening it must be centred, or the wall end scrapes it out sideways.
+            front = along + SEAT_X[self.target] + RADIUS[self.target]
+            if self.target == 'large_sphere' and -0.30 < front < -0.05 and abs(across - self.across) > self.GATE_TOL:
+                self._realigns += 1
+                if self._realigns > 2:
+                    self.state, self.message = FAILED, 'cannot line up with the opening - not forcing it in'
+                    return 0.0, 0.0, None
+                self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
+                                 carry_x=self.carry_x, max_turn=self.goto.max_turn)
+                self.state = 'REALIGN'
+                self.message = f'{100 * abs(across - self.across):.0f} cm off-centre at the opening: backing out to line up'
+                return -0.15, 0.0, None
             err = wrap(self.bay.heading - yaw) - clamp(1.2 * (across - self.across), -0.25, 0.25)
             return 0.18, clamp(1.5 * err, -0.3, 0.3), None
 

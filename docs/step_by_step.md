@@ -625,6 +625,22 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   * RViz now draws where the robot thinks the bay is (`/autopilot/bay_estimate`: orange walls, yellow opening,
     arrow from the "bay entrance"). If the outline sits on the SLAM map's bay, the estimate is fine. If the SLAM
     map itself looks wrong (doubled or bent walls), SLAM lost track: relaunch.
+* **The big sphere scraped off on a bay wall end, and the robot didn't notice (fixed).** The 0.6 m sphere (wings
+  0.74 m) has only ~13 cm to spare on each side of the 1.0 m opening. A few cm off-centre and the wall end pushes
+  it out sideways while the robot drives on, then "releases" an empty cage. Now:
+  * just before the sphere reaches the opening it must be within 6 cm of the lane centre, else the robot backs
+    out to the staging point and lines up again (at most twice);
+  * if the LiDAR saw the big sphere / cylinder in the cage and then stops seeing it for 2 s, it has fallen out:
+    the robot stops and the mission goes back for it.
+* **"It doesn't know where the bay is" (several runs) - found by its shape now.** In long sessions the robot's own
+  position estimate went wrong (SLAM lost track after bumping and scraping), so it carried objects to "the bay"
+  in the middle of the arena, or behind it. The bay estimate itself was anchored to the map, which is no help when
+  the robot doesn't know where it is on the map. Now, at the staging point, the LiDAR must see all three bay walls
+  where expected. If not, the robot searches the whole scan for the bay's U shape (two parallel walls 1.1 m apart
+  plus a back wall; nothing else in the arena looks like that), any position within 3.5 m and any direction,
+  coarse then fine, and takes the bay from what it *sees*. No clear U → it stops: `I have lost track of where I
+  am`, object still caged. Test arena with a wrong pose (0.6 m, 15°): 9 of 10 random layouts delivered, against
+  0 of 10 before.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
@@ -804,7 +820,7 @@ bay, and that **nothing is ever hit**.
 ```bash
 sudo apt install python3-opencv ros-jazzy-slam-toolbox ros-jazzy-nav2-map-server    # once
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q                     # 92 passed
+python3 -m pytest test -q                     # 96 passed
 cd ~/ros2_ws && colcon build --symlink-install
 ros2 launch bay_pusher simulation.launch.py
 ros2 run bay_pusher spidey_console            # second terminal

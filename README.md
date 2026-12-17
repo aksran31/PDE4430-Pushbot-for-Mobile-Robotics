@@ -228,6 +228,12 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
   3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m
      and 3.4° from the map). This also works when a caged sphere blocks the camera.
 
+  4. **If the bay is not where it should be** (from the staging point the LiDAR must see all three walls), the
+     robot's own position has gone wrong, e.g. SLAM lost track. It then searches the whole scan (any position
+     within 3.5 m, any direction) for the bay's unique shape (two parallel walls 1.1 m apart joined by a back
+     wall) and works from where it *sees* the bay. If there is no clear U shape, it stops with
+     `I have lost track of where I am`, keeping the object caged.
+
   RViz draws the current estimate (orange walls, yellow opening, arrow from the "bay entrance"). If it doesn't sit
   on the SLAM map's bay, the robot's idea of the bay, or of its own position, is off.
 
@@ -247,7 +253,9 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 * **Deliver:**
   1. `STAGE`: drive to 1.3 m in front of the opening, in this object's parking lane.
   2. `ENTER`: drive straight in.
-  3. Before releasing, the LiDAR must show bay walls on **both** sides, or it backs out and lines up again.
+  3. Big sphere (0.6 m wide, 1.0 m opening): just before it reaches the opening it must be within 6 cm of the lane
+     centre, else the robot backs out and lines up again instead of scraping it on a wall end. Before releasing,
+     the LiDAR must show bay walls on **both** sides, or it backs out and lines up again.
   4. `RELEASE`: the net first moves 8 cm off the object, then lifts.
   5. `EXIT`: back out.
   6. `CHECK`: the camera must see the object **inside** the bay; if it rolled out, go back for it.
@@ -267,6 +275,9 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | Stall / timeout on every cage step | web_cage | net blocked while dropping → lift it (never press down on an object); boom stalled → hold position |
 | Net never dropped on an off-centre object | auto_pilot | re-aims instead |
 | Only positive evidence makes the robot let go | auto_pilot | a check that merely *can't see* the object never releases it; the LiDAR overrules a misjudged camera reading for the big sphere/cylinder |
+| Slip detection | auto_pilot | big sphere / cylinder: the LiDAR saw it in the cage and then not for 2 s → it fell out → go back for it |
+| Centred at the bay opening | auto_pilot | big sphere more than 6 cm off-centre as it reaches the opening → back out and line up again |
+| Bay where expected | auto_pilot | at the staging point all three bay walls must be in the scan; else find the bay by its shape, or stop |
 | Bay walls on both sides before release | auto_pilot | never releases outside the bay |
 | Turning with cargo | auto_pilot | only turns when the cage's swing is clear; otherwise the other way, back up or creep forward |
 | Stall watchdog | auto_pilot | told to move but not moving for 3 s → wiggle free |
@@ -314,7 +325,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 92 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 96 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -329,7 +340,8 @@ python3 -m pytest test -q          # 92 tests, no ROS / Gazebo needed
   * the bay is found even when the map is 30 cm off;
   * the robot never releases outside the bay.
 * Random layouts with the world's own placement rules: all three objects delivered in 26 of 30 layouts in the
-  simulated arena, in normal and in fast gear (fast: ~19 % quicker).
+  simulated arena, in normal and in fast gear (fast: ~19 % quicker). With the robot's position estimate wrong
+  by 0.6 m and 15° (a confused SLAM): 9 of 10 (without the bay shape search: 0 of 10).
 
 Tools:
 ```bash
@@ -365,9 +377,9 @@ python3 tools/check_stability.py /tmp/webslinger.urdf
   rolling. Very occasionally the big sphere still escapes the cage.
 * **No global path planner:** the robot heads for its goal and dodges obstacles. If the big sphere is picked up
   hemmed in by pillars, it can struggle to carry it out (3 of the 30 random layouts).
-* **Localisation after long sessions:** lots of bumping into a big sphere right beside the robot can make SLAM
-  lose track of where the robot is. The bay is then missed: the robot refuses to release and says so. Relaunch
-  between runs (`Z` drives home but does not reset SLAM).
+* **Localisation after long sessions:** lots of bumping can make SLAM lose track of where the robot is. The bay
+  shape search usually recovers the delivery, but searching for objects (look-out points) still uses the wrong
+  pose. Relaunch between runs (`Z` drives home but does not reset SLAM).
 * **Objects jammed in a corner** can't be caged in place (the net needs floor behind them); the robot reports it.
 * **Small sphere cargo check:** the camera can't see the small sphere behind the cradle, so the robot can't tell
   while carrying it whether it is still there. It is checked after delivery instead.
