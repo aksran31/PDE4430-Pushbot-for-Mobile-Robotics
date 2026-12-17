@@ -87,6 +87,10 @@
   <xacro:property name="gate_drop_max" value="0.64"/>     <!-- lowest net centre = 0.08 m -->
 
   <!-- derived -->
+  <!-- Collision plates are 3 cm thick (the visuals stay thin).  A 1 kg ball pressed into a 1.2 cm plate could sink
+       past its middle and be pushed out the far side - it went straight through the robot (v8 run).  Each plate
+       is thickened AWAY from the object, so its object-side face - and every clearance - stays where it was. -->
+  <xacro:property name="col_t" value="0.03"/>
   <xacro:property name="cr_len" value="${sqrt((cr_lx-cr_ax)**2 + cr_ly**2)}"/>
   <xacro:property name="cr_yaw" value="${atan2(cr_ly, cr_lx-cr_ax)}"/>
   <xacro:property name="cr_h" value="${cr_z1 - cr_z0}"/>
@@ -193,8 +197,8 @@
       <material name="suit_black"/>
     </visual>
     <collision>
-      <origin xyz="${(cr_ax+cr_lx)/2} ${sign*cr_ly/2} ${(cr_z0+cr_z1)/2 - wheel_r}" rpy="0 0 ${sign*cr_yaw}"/>
-      <geometry><box size="${cr_len} ${cr_t} ${cr_h}"/></geometry>
+      <origin xyz="${(cr_ax+cr_lx)/2 + sign*(col_t-cr_t)/2*(-sin(sign*cr_yaw))} ${sign*cr_ly/2 + sign*(col_t-cr_t)/2*cos(sign*cr_yaw)} ${(cr_z0+cr_z1)/2 - wheel_r}" rpy="0 0 ${sign*cr_yaw}"/>
+      <geometry><box size="${cr_len} ${col_t} ${cr_h}"/></geometry>
     </collision>
     <!-- white web strands across the plate and on its top edge (visual only) -->
     <xacro:strand sign="${sign}" z="0.12"/>
@@ -280,8 +284,8 @@
         <material name="web_white"/>
       </visual>
       <collision>
-        <origin xyz="${-wing_len/2} 0 0"/>
-        <geometry><box size="${wing_len} ${wing_t} ${wing_z1 - wing_z0}"/></geometry>
+        <origin xyz="${-wing_len/2} ${-sign*(col_t-wing_t)/2} 0"/>
+        <geometry><box size="${wing_len} ${col_t} ${wing_z1 - wing_z0}"/></geometry>
       </collision>
       <xacro:inertial_box mass="0.1" x="${wing_len}" y="${wing_t}" z="${wing_z1 - wing_z0}">
         <origin xyz="${-wing_len/2} 0 0"/>
@@ -408,8 +412,8 @@
       <material name="web_white"/>
     </visual>
     <collision>
-      <origin xyz="${-net_sweep/2} ${sign*(net_half + net_tip_y)/2} 0" rpy="0 0 ${sign*arm_yaw}"/>
-      <geometry><box size="${arm_len} ${gate_t} ${gate_h}"/></geometry>
+      <origin xyz="${-net_sweep/2 - sign*(col_t-gate_t)/2*(-sin(sign*arm_yaw))} ${sign*(net_half + net_tip_y)/2 - sign*(col_t-gate_t)/2*cos(sign*arm_yaw)} 0" rpy="0 0 ${sign*arm_yaw}"/>
+      <geometry><box size="${arm_len} ${col_t} ${gate_h}"/></geometry>
     </collision>
   </xacro:macro>
 
@@ -432,7 +436,8 @@
       <material name="web_white"/>
     </visual>
     <collision>
-      <geometry><box size="${gate_t} ${2*net_half} ${gate_h}"/></geometry>
+      <origin xyz="${(col_t-gate_t)/2} 0 0"/>
+      <geometry><box size="${col_t} ${2*net_half} ${gate_h}"/></geometry>
     </collision>
     <xacro:net_arm sign="1"/>
     <xacro:net_arm sign="-1"/>

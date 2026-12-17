@@ -591,6 +591,11 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   wings are back to 4 N·m (~13 N at the tip, well under the ~27 N that would tip the robot).
 * **Slow simulation.** Gazebo ran at ~15 % of real time in WSL (software rendering of the camera and LiDAR). The
   camera now renders 10 images/s instead of 15. The autopilot doesn't need more.
+* **The big sphere went straight through the robot (fixed).** The net, wings and cradle arms had 1.2–1.5 cm thick
+  collision plates. Pressed hard into one (pull-in, wings), the 1 kg ball could sink past the plate's middle, and
+  the physics engine then pushed it out the *far* side ("tunnelling"). The collision plates are now 3 cm thick,
+  thickened **away** from the object, so the object-side faces and all clearances are unchanged (footprint check:
+  net 11–12 mm, wings 8 mm, as before). The visuals stay thin. Stowed footprint 0.429 × 0.478 m, still inside 0.5 m.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
