@@ -945,9 +945,15 @@ class Bay:
         b = self.to_bay(pts)
         ra = self.to_bay([pose[:2]])[0, 0]
         near = (b[:, 0] > ra - 0.5) & (b[:, 0] < ra + 0.9)
-        left = np.count_nonzero(near & (b[:, 1] > 0.40) & (b[:, 1] < 0.72))
-        right = np.count_nonzero(near & (b[:, 1] < -0.40) & (b[:, 1] > -0.72))
-        return bool(left >= 4 and right >= 4)
+        left = b[near & (b[:, 1] > 0.40) & (b[:, 1] < 0.72)]
+        right = b[near & (b[:, 1] < -0.40) & (b[:, 1] > -0.72)]
+        if len(left) < 8 or len(right) < 8:
+            return False
+        # each must look like a WALL (a line at least 0.4 m long), and the two must be the bay's width apart
+        # (inner faces 1.0 m) - not the outside of one bay wall plus a stray pillar
+        if np.ptp(left[:, 0]) < 0.4 or np.ptp(right[:, 0]) < 0.4:
+            return False
+        return bool(0.85 < np.median(left[:, 1]) - np.median(right[:, 1]) < 1.25)
 
     def slot(self, target):
         """Where (along, across) in the bay the CENTRE of ``target`` should end up.
@@ -997,7 +1003,7 @@ class DeliverController:
     STAGE_DIST = 1.3
     AWAY = 0.6                  # a sighting this far from where the caged object sits = it is not in the cage
     LIDAR_LOST = 2.0            # s: the LiDAR stopped seeing the big sphere / cylinder in the V this long = lost
-    GATE_TOL = 0.06             # m: big sphere must be this close to the lane centre as it reaches the opening
+    GATE_TOL = 0.10             # m: big sphere must be this close to the lane centre as it reaches the opening
 
     def __init__(self, target, bay, timeout=240.0, lined_up=False):
         self.target, self.bay, self.timeout = target, bay, timeout
@@ -1022,7 +1028,7 @@ class DeliverController:
         self._t = None
         self._cargo = ''
         self._lidar_saw_it, self._lidar_gone = False, None
-        self._relocated, self._pose, self._points = 0, None, ()
+        self._relocated, self._gate_tries = 0, 0
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
@@ -1038,14 +1044,16 @@ class DeliverController:
             self._away_at = now
 
     def _bay_in_view(self, pose, points):
-        """From the staging point (1.3 m in front of the opening, facing in) the LiDAR must see all three walls."""
+        """From the staging point (1.3 m in front of the opening, facing in) the LiDAR must see all three walls.
+        Only used for the small sphere: a caged big sphere or cylinder blocks the LiDAR's view straight ahead
+        (a cone of +-18..32 deg), which is exactly where the bay is from here."""
         return min(self.bay.walls_seen(pose, points, self.carry_x)) >= 5
 
-    def _lost_the_bay(self):
+    def _lost_the_bay(self, pose, points):
         """The bay is not where we think: our own position estimate has gone wrong (SLAM lost track).
         Find the bay by its shape in the scan and go to its staging point again; give up after 2 tries."""
         self._relocated += 1
-        if self._relocated <= 2 and self.bay.find_globally(self._pose, self._points, self.carry_x):
+        if self._relocated <= 2 and self.bay.find_globally(pose, points, self.carry_x):
             self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
                              carry_x=self.carry_x, max_turn=self.goto.max_turn)
             self.state, self.message = 'STAGE', 'the bay was not where I thought: found it with the LiDAR'
@@ -1065,7 +1073,6 @@ class DeliverController:
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
         self._cargo = cargo
-        self._pose, self._points = pose, points
         # big sphere / cylinder: the LiDAR saw it in the V and now has not for LIDAR_LOST s = it really fell out
         # (e.g. scraped off sideways on a bay wall end, out of the camera's view).  Only once the LiDAR has seen
         # it in the cage at least once, so a LiDAR that never sees it can't make the robot give up.
@@ -1101,8 +1108,8 @@ class DeliverController:
             self.message = 'stuck: wiggling free' if self.goto.escaping else 'carrying it to the bay'
             if not self.goto.done:
                 return out
-            if not self._bay_in_view(pose, points):
-                return self._lost_the_bay()
+            if self.target not in LIDAR_SEES and not self._bay_in_view(pose, points):
+                return self._lost_the_bay(pose, points)
             self.state, self.message = 'ENTER', 'lined up: driving into the bay'
 
         if self.state == 'ENTER':
@@ -1112,8 +1119,11 @@ class DeliverController:
             if along >= self.enter_to:
                 if not self.bay.walls_both_sides(pose, points, self.carry_x):
                     # never let go outside the bay: the walls must be there on both sides
-                    if self.bay.find_globally(pose, points, self.carry_x):
+                    # not in the bay: maybe our own position is off (SLAM lost track) - look for the bay's
+                    # U shape anywhere in the scan, and line up on what we SEE
+                    if self._relocated < 2 and self.bay.find_globally(pose, points, self.carry_x):
                         self._relocated += 1
+                        self.message = 'the bay was not where I thought: found it with the LiDAR'
                     self._realigns += 1
                     if self._realigns > 2:
                         self.state, self.message = FAILED, 'cannot confirm the bay walls - not releasing it'
@@ -1128,11 +1138,9 @@ class DeliverController:
             # big sphere: 0.6 m wide (wings 0.74 m) through a 1.0 m opening - only ~13 cm to spare each side.
             # Just before it reaches the opening it must be centred, or the wall end scrapes it out sideways.
             front = along + SEAT_X[self.target] + RADIUS[self.target]
-            if self.target == 'large_sphere' and -0.30 < front < -0.05 and abs(across - self.across) > self.GATE_TOL:
-                self._realigns += 1
-                if self._realigns > 2:
-                    self.state, self.message = FAILED, 'cannot line up with the opening - not forcing it in'
-                    return 0.0, 0.0, None
+            if self.target == 'large_sphere' and -0.30 < front < -0.05 and \
+                    abs(across - self.across) > self.GATE_TOL and self._gate_tries < 2:
+                self._gate_tries += 1                     # (after 2 tries it carries on, as before this check)
                 self.goto = GoTo(self.bay.point(-self.STAGE_DIST, self.across), heading=self.bay.heading,
                                  carry_x=self.carry_x, max_turn=self.goto.max_turn)
                 self.state = 'REALIGN'

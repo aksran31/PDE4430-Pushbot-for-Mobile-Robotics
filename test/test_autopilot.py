@@ -37,6 +37,9 @@ def seg_dist(px, py, x0, y0, x1, y1):
     return math.hypot(x0 + t * dx - px, y0 + t * dy - py)
 
 
+LIDAR_X = -0.08
+
+
 class Arena:
     def __init__(self, objects=None, pillars=PILLARS, camera_range=8.0, solid=False):
         self.camera_range = camera_range
@@ -84,12 +87,19 @@ class Arena:
         for x0, y0, x1, y1 in WALLS:
             n = int(math.hypot(x1 - x0, y1 - y0) / 0.05) + 1
             pts += [(x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n) for i in range(n + 1)]
-        out = []
+        # like the real sensor: one return per 0.5 deg, the NEAREST thing in that direction (objects, pillars and
+        # the caged sphere hide what is behind them - the old version saw through everything)
+        nearest = {}
         for p in pts:
             rx, ry = self.rel(p)
-            if 0.12 < math.hypot(rx, ry) < 6.0:
-                out.append((rx, ry))
-        return out
+            lx, ly = rx - LIDAR_X, ry                       # as seen from the LiDAR (x -0.08 on the robot)
+            d = math.hypot(lx, ly)
+            if not 0.12 < d < 6.0:
+                continue
+            k = int(math.degrees(math.atan2(ly, lx)) * 2) % 720
+            if k not in nearest or d < nearest[k][0]:
+                nearest[k] = (d, (rx, ry))
+        return [v[1] for v in nearest.values()]
 
     def net_hits_wall(self, name):
         """The net goes out 15 cm beyond the object: is a wall or pillar in the way?"""
@@ -700,7 +710,7 @@ def test_big_sphere_slipping_out_where_the_camera_cannot_see_it_is_noticed():
 def test_big_sphere_off_centre_at_the_opening_backs_out_instead_of_scraping_in():
     arena = Arena(objects={'large_sphere': (0, 0)})
     bay = Bay.from_world(**BAY)
-    x, y = bay.point(-0.88, 0.15)                            # 15 cm off-centre, sphere just short of the opening
+    x, y = bay.point(-0.88, 0.18)                            # 18 cm off-centre, sphere just short of the opening
     arena.pose = [x, y, bay.heading]
     arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
     arena.obj['large_sphere'] = [x + SEAT_X['large_sphere'], y]

@@ -641,6 +641,21 @@ net tip. v8 adds two flat flaps ("web wings"), hinged just outside the cradle li
   coarse then fine, and takes the bay from what it *sees*. No clear U → it stops: `I have lost track of where I
   am`, object still caged. Test arena with a wrong pose (0.6 m, 15°): 9 of 10 random layouts delivered, against
   0 of 10 before.
+* **Rebuilt on the last version that worked (commit e28eb97), keeping only the fixes that matter.** The later
+  versions had grown a check that misfired in Gazebo: "at the staging point the LiDAR must see all three bay
+  walls". But a caged big sphere or cylinder blocks the LiDAR's view straight ahead (a cone of about ±18–32°),
+  exactly where the bay is from there. So the robot wrongly decided it was lost and went searching. The test
+  arena's LiDAR used to see *through* objects, which is why the tests never caught it. Now it returns only the
+  nearest thing in each 0.5° direction, like the real sensor, and the check runs only for the small sphere
+  (below the scan plane). Kept from after e28eb97:
+  * shuffle / restart keys; real speed on the console; speed gear for the autopilot (empty cage only);
+  * line-up behind the big sphere: fixed target, re-plan if bumped, give up after 30 s (no circling);
+  * LiDAR slip detection; big sphere centred at the opening (10 cm, at most 2 re-line-ups, then carries on);
+  * bay direction anchored to the map; bay outline in RViz;
+  * bay-shape search when the release check fails (and at the staging point for the small sphere);
+  * stricter release check: two real walls (lines ≥ 0.4 m) the bay's width apart.
+
+  The robot model (URDF) and the cage sequencer are exactly as in e28eb97.
 * **Test keys: `X` shuffle, `Z` restart** (in `spidey_console`). Both use the world's own spawner
   (`assessment_bay spawn_objects.py`), which removes the three objects and places them again. `X`: random layout
   (new seed each time, shown on the console so a layout can be repeated). `Z`: back to the fixed layout, the
