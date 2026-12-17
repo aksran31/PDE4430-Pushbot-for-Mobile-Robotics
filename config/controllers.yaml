@@ -24,7 +24,7 @@ controller_manager:
     cage_controller:
       type: position_controllers/JointGroupPositionController
 
-    # The side web wings (big sphere only): [wing_left_joint, wing_right_joint] angles (rad)
+    # The side web wings (big sphere only): [wing_left, wing_right, wing_tip_left, wing_tip_right] angles (rad)
     wing_controller:
       type: position_controllers/JointGroupPositionController
 
@@ -78,4 +78,6 @@ wing_controller:
     joints:
       - wing_left_joint
       - wing_right_joint
+      - wing_tip_left_joint
+      - wing_tip_right_joint
     interface_name: position

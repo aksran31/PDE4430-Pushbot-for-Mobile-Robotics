@@ -6,7 +6,7 @@ Topics
   subscribes  /joint_states            sensor_msgs/JointState     where boom_1, boom_2, the net and the wings are
               /web_cage/command        std_msgs/String            cage_small | cage_large | release | stow
   publishes   /cage_controller/commands std_msgs/Float64MultiArray [boom_1, boom_2, gate] targets (m)
-              /wing_controller/commands std_msgs/Float64MultiArray [wing_left, wing_right] angles (rad)
+              /wing_controller/commands std_msgs/Float64MultiArray [wing_left, wing_right, tip_left, tip_right] (rad)
               /web_cage/state          std_msgs/String            e.g. "CAGED_LARGE | done, side wings closed"
 
 Try it by hand:
@@ -25,7 +25,7 @@ from std_msgs.msg import Float64MultiArray, String
 from bay_pusher.cage_sequencer import BLOCKED, STUCK, CageSequencer, WebCage
 
 CAGE_JOINTS = ('boom_1_joint', 'boom_2_joint', 'gate_joint')   # order expected by cage_controller
-WING_JOINTS = ('wing_left_joint', 'wing_right_joint')          # order expected by wing_controller
+WING_JOINTS = ('wing_left_joint', 'wing_right_joint', 'wing_tip_left_joint', 'wing_tip_right_joint')  # wing_controller order
 
 
 class WebCageNode(Node):
@@ -42,7 +42,7 @@ class WebCageNode(Node):
                                           stall_time=self.get_parameter('stall_time').value,
                                           timeout=self.get_parameter('timeout').value))
         self.pos = None                 # latest (boom_1, boom_2, gate) from /joint_states
-        self.wing_pos = None            # latest (wing_left, wing_right)
+        self.wing_pos = None            # latest (wing_left, wing_right, tip_left, tip_right)
         self.sent = None                # last target published (publish only when it changes)
         self.wing_sent = None
         self.last_state = None

@@ -57,6 +57,8 @@
     <!-- side web wings (wing_controller): spawn folded (0) -->
     <xacro:cage_joint name="wing_left_joint" lower="${-wing_qmax}" upper="0.0"/>
     <xacro:cage_joint name="wing_right_joint" lower="0.0" upper="${wing_qmax}"/>
+    <xacro:cage_joint name="wing_tip_left_joint" lower="0.0" upper="${tip_qmax}"/>
+    <xacro:cage_joint name="wing_tip_right_joint" lower="${-tip_qmax}" upper="0.0"/>
   </ros2_control>
 
   <!-- ===================== 2. controller_manager inside Gazebo ===================== -->
@@ -79,6 +81,8 @@
   <gazebo reference="gate_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
   <gazebo reference="wing_left_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
   <gazebo reference="wing_right_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <gazebo reference="wing_tip_left_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
+  <gazebo reference="wing_tip_right_link"><mu1>0.2</mu1><mu2>0.2</mu2></gazebo>
 
   <!-- ===================== 4. Sensors ===================== -->
   <!-- 2-D LiDAR: 720 rays (0.5 deg), scan plane at 0.37 m.  Sees the bay walls (0.5 m high),

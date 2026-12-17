@@ -126,6 +126,15 @@ WING_Z = (0.18, 0.34)         # bottom / top above the ground
 WING_CLEARANCE = 0.008        # gap to the big sphere when closed: holds it, does not squeeze it
 WING_RELEASE_DIR = 50.0       # deg: opened for release - clear of the sphere, still inside the bay walls
 
+# Wing TIPS (v11b): a second flap hinged at the end of each wing.  The wing alone only touches the big sphere
+# behind its widest point and the net only holds the front, which left ~60 deg open on each side: turning, the
+# sphere rolled out forwards-sideways through it.  The tip folds round the front of the sphere and closes that
+# gap, so the sphere is ringed all the way round.  Folded flat along the wing's inner face at spawn (inside the
+# footprint); swung out while the wing is still folded back, then the wing closes with the tip already open.
+TIP_LEN = 0.20
+TIP_OFFSET = 0.016            # tip hinge sits this far to the side of the wing (the two plates stack when folded)
+TIP_HINGE_X = 0.008           # ... and this far past the wing's end
+
 
 def _seg_point(a, b, p):
     dx, dy = b[0] - a[0], b[1] - a[1]
@@ -158,12 +167,53 @@ def wing_closed_dir() -> float:
     return hi
 
 
-WING_DIRS = {'stowed': 180.0, 'release': WING_RELEASE_DIR}
+WING_DIRS = {'stowed': 180.0, 'ready': 180.0, 'release': WING_RELEASE_DIR}
+
+
+def _rot(q, v):
+    return math.cos(q) * v[0] - math.sin(q) * v[1], math.sin(q) * v[0] + math.cos(q) * v[1]
+
+
+def tip_segment(q_wing: float, q_tip: float) -> tuple:
+    """LEFT wing tip flap as a segment ((x, y), (x, y)) for the wing / tip joint angles (rad)."""
+    j = _rot(q_wing, (-(WING_LEN + TIP_HINGE_X), -TIP_OFFSET))
+    a = (WING_HINGE[0] + j[0], WING_HINGE[1] + j[1])
+    d = _rot(q_wing + q_tip, (1.0, 0.0))
+    return a, (a[0] + TIP_LEN * d[0], a[1] + TIP_LEN * d[1])
+
+
+def tip_gap(q_wing: float, q_tip: float) -> float:
+    """Gap (m) between the left tip flap and the caged big sphere."""
+    a, b = tip_segment(q_wing, q_tip)
+    return _seg_point(a, b, (seat_x(LARGE_RADIUS), 0.0)) - LARGE_RADIUS - WING_T / 2.0
+
+
+def _wing_q(direction_deg: float) -> float:
+    return math.radians(direction_deg - 180.0)
+
+
+def tip_closed_angle() -> float:
+    """Tip joint angle (rad) at which the open tip comes to WING_CLEARANCE from the sphere, wing closed."""
+    qw = _wing_q(wing_closed_dir())
+    lo, hi = math.radians(90.0), math.radians(150.0)      # lo: into the sphere, hi: further out
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if tip_gap(qw, mid) < WING_CLEARANCE:
+            lo = mid
+        else:
+            hi = mid
+    return hi
 
 
 def wing_joints(pose: str) -> tuple:
-    """(left, right) joint angles (rad) for 'stowed', 'closed' or 'release'.  Joint 0 = folded back; the left
-    wing turns clockwise (negative) to swing forward, the right one mirrors it."""
+    """(wing_left, wing_right, tip_left, tip_right) joint angles (rad) for
+      'stowed'  wings folded back, tips folded flat         (spawn)
+      'ready'   wings folded back, tips swung open          (first step of closing, last of folding)
+      'closed'  wings and tips round the big sphere
+      'release' wings part-way open, tips open
+    Joint 0 = folded.  The left wing turns clockwise (negative) to swing forward, its tip anticlockwise;
+    the right side mirrors both."""
     d = wing_closed_dir() if pose == 'closed' else WING_DIRS[pose]
-    q = math.radians(d - 180.0)
-    return q, -q
+    q = _wing_q(d)
+    t = 0.0 if pose == 'stowed' else tip_closed_angle()
+    return q, -q, t, -t

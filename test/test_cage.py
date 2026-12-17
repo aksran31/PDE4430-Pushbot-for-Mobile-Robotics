@@ -3,6 +3,7 @@
     cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
     python3 -m pytest test/ -v
 """
+import math
 import pytest
 
 from bay_pusher import cage_geometry as geo
@@ -286,15 +287,42 @@ def test_wings_folded_fit_the_footprint_and_open_wings_fit_the_bay():
     assert geo.WING_Z[0] < 0.30 < geo.WING_Z[1] < 0.37         # covers the equator, below the LiDAR plane
 
 
+def test_wing_tips_ring_the_front_of_the_big_sphere_without_touching_it():
+    qw, qt = geo.wing_joints('closed')[0], geo.tip_closed_angle()
+    assert 0.004 < geo.tip_gap(qw, qt) < 0.015
+    # the wing swings in from folded with the tip already open: the tip never runs into the sphere
+    assert min(geo.tip_gap(qw * k / 100, qt) for k in range(101)) > 0.004
+    # opened for release the tip is well clear of the sphere
+    assert geo.tip_gap(geo.wing_joints('release')[0], qt) > 0.05
+    # the side gap that let the sphere roll out forwards-sideways is closed: a 2 cm slide in any direction
+    # from 30 to 120 deg (left side) runs into the wing or the tip
+    cx = geo.seat_x(geo.LARGE_RADIUS)
+    wing = (geo.WING_HINGE, geo.wing_tip(geo.wing_closed_dir()))
+    tip = geo.tip_segment(qw, qt)
+    for deg in range(30, 121, 5):
+        a = math.radians(deg)
+        c = (cx + 0.02 * math.cos(a), 0.02 * math.sin(a))
+        clear = min(geo._seg_point(*wing, c), geo._seg_point(*tip, c)) - geo.LARGE_RADIUS - geo.WING_T / 2
+        assert clear < 0.0 or deg < 45, deg            # (below 45 deg the net's side arm holds it)
+
+
+def test_folded_wing_tips_fit_the_footprint():
+    a, b = geo.tip_segment(0.0, 0.0)
+    assert max(abs(a[1]), abs(b[1])) + geo.WING_T / 2 < 0.25 and min(a[0], b[0]) > -0.25
+    assert max(a[0], b[0]) < geo.WING_HINGE[0]
+
+
 class FakeWings:
     def __init__(self, speed=1.5, stop_at=None):
-        self.pos, self.speed, self.stop_at = [0.0, 0.0], speed, stop_at
+        self.pos, self.speed, self.stop_at = [0.0, 0.0, 0.0, 0.0], speed, stop_at   # wings L R, tips L R
+        self.trace = []
 
     def step(self, target, dt):
         for i, t in enumerate(target):
             self.pos[i] += max(-self.speed * dt, min(self.speed * dt, t - self.pos[i]))
-            if self.stop_at is not None and abs(self.pos[i]) > self.stop_at:      # a wall
+            if i < 2 and self.stop_at is not None and abs(self.pos[i]) > self.stop_at:      # a wall
                 self.pos[i] = self.stop_at * (1 if self.pos[i] > 0 else -1)
+        self.trace.append(tuple(self.pos))
 
 
 def run_web(cage, joints, wings, action, seconds=15.0, dt=0.05, t0=0.0):
@@ -324,14 +352,29 @@ def test_big_sphere_caged_then_wings_closed_then_released_then_folded():
     assert 'opening the side wings' in states[0] and states[-1].startswith(OPEN)
     assert wings.pos == pytest.approx(list(geo.wing_joints('release')), abs=0.05)
     states, t = run_web(cage, joints, wings, 'stow', t0=t)
-    assert states[-1].startswith(STOWED) and wings.pos == pytest.approx([0.0, 0.0], abs=0.05)
+    assert states[-1].startswith(STOWED) and wings.pos == pytest.approx([0.0] * 4, abs=0.05)
 
 
 def test_small_objects_leave_the_wings_folded():
     cage, joints, wings = WebCage(), FakeCage(), FakeWings()
     states, _ = run_web(cage, joints, wings, 'cage_small')
-    assert states[-1].startswith(CAGED_SMALL) and wings.pos == [0.0, 0.0]
+    assert states[-1].startswith(CAGED_SMALL) and wings.pos == [0.0] * 4
     assert not any('wings' in s for s in states)
+
+
+def test_tips_open_before_the_wings_swing_and_fold_after_they_are_back():
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings()
+    states, t = run_web(cage, joints, wings, 'cage_large')
+    assert any('opening the tips' in s for s in states)
+    qt = geo.tip_closed_angle()
+    for wl, _, tl, _ in wings.trace:
+        if abs(wl) > 0.1:                      # wing on its way round: the tip is already open
+            assert tl == pytest.approx(qt, abs=0.06)
+    wings.trace.clear()
+    run_web(cage, joints, wings, 'stow', t0=t)
+    for wl, _, tl, _ in wings.trace:
+        if abs(tl) < qt - 0.06:                # tip folding: the wing is already back
+            assert abs(wl) < 0.06
 
 
 def test_a_blocked_wing_does_not_stop_the_cage():

@@ -166,10 +166,11 @@ class CageSequencer:
 class WebCage:
     """The cage sequencer plus the two side web wings (used for the big sphere only).
 
-    cage_large   cage as usual, THEN close the wings round the sphere; "CAGED_LARGE" is only reported once
-                 they are closed, so nothing drives off before the sphere is held at the sides too
+    cage_large   cage as usual, THEN swing the wing tips open and close the wings (tips first) round the sphere;
+                 "CAGED_LARGE" is only reported once they are closed, so nothing drives off before the sphere
+                 is ringed at the sides too
     release      wings open part-way first (clear of the sphere, still inside the bay walls), then the net lifts
-    stow         wings fold back along the sides, then the boom tucks in
+    stow         wings fold back along the sides, the tips fold flat, then the boom tucks in
     cage_small   wings opened first if they were closed (the small objects don't need them)
     A wing that is blocked (a wall in the way) gives up after ``wing_timeout`` and the next step goes on anyway:
     the wings help hold the sphere, the net is what cages it.
@@ -182,6 +183,7 @@ class WebCage:
         self.wing_target = geo.wing_joints('stowed')
         self.wing_note = ''
         self._wing_move = None                     # (pose, start time) while the wings are moving
+        self._wing_queue = []                      # poses still to go to after this one
         self._pending = None                       # sequencer action to start once the wings are there
         self._close_after = False                  # close the wings when the big sphere is caged
 
@@ -193,9 +195,9 @@ class WebCage:
         self._close_after = action == 'cage_large'
         first = None
         if action == 'stow' and self.wings != 'stowed':
-            first = 'stowed'
+            first = ['ready', 'stowed']            # wings back with the tips still open, then the tips fold
         elif action in ('release', 'cage_small') and self.wings == 'closed':
-            first = 'release'
+            first = ['release']
         if first:
             self._move_wings(first, now)
             self._pending = action
@@ -203,7 +205,9 @@ class WebCage:
         self._pending = None
         return self.seq.request(action, pos, now)
 
-    def _move_wings(self, pose, now):
+    def _move_wings(self, poses, now):
+        """Go through the wing poses in order (each one is reached, or given up on, before the next)."""
+        pose, self._wing_queue = poses[0], list(poses[1:])
         self.wings, self.wing_target, self.wing_note = pose, geo.wing_joints(pose), ''
         self._wing_move = (pose, now)
 
@@ -212,23 +216,28 @@ class WebCage:
         if self._wing_move is not None and wing_pos is not None:
             pose, t0 = self._wing_move
             reached = all(abs(a - b) < self.wing_tol for a, b in zip(wing_pos, self.wing_target))
-            if reached or now - t0 > self.wing_timeout:
+            if (reached or now - t0 > self.wing_timeout) and self._wing_queue:
+                note = '' if reached else ' (a side wing was blocked)'
+                self._move_wings(self._wing_queue, now)
+                self.wing_note = note
+            elif reached or now - t0 > self.wing_timeout:
                 self._wing_move = None
-                self.wing_note = '' if reached else ' (a side wing was blocked)'
+                self.wing_note = (self.wing_note or '') if reached else ' (a side wing was blocked)'
                 if self._pending:
                     self.seq.request(self._pending, pos, now)
                     self._pending = None
         cage_target = self.seq.update(pos, now)
         if self._close_after and self.seq.state == CAGED_LARGE and self._wing_move is None:
             self._close_after = False
-            self._move_wings('closed', now)
+            self._move_wings(['ready', 'closed'], now)
         return cage_target, self.wing_target
 
     @property
     def state(self):
         """What /web_cage/state shows."""
         if self._wing_move is not None or self._pending:
-            verb = {'closed': 'closing', 'release': 'opening', 'stowed': 'folding'}[self.wings]
+            verb = {'closed': 'closing', 'release': 'opening', 'stowed': 'folding', 'ready':
+                    'folding' if self._wing_queue == ['stowed'] else 'opening the tips of'}[self.wings]
             return f'{MOVING} | {verb} the side wings'
         text = f'{self.seq.state} | {self.seq.message}'
         if self.seq.state == CAGED_LARGE and self.wings == 'closed':

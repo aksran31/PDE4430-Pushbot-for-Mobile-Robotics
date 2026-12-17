@@ -878,4 +878,10 @@ On GitHub they appear under **Tags** (next to the branch menu).
   `Z` restart keys, the console showing the last key and the robot's real speed from `/odom`, faster teleop
   gears (fast = 0.5 m/s, the controller's limit), and empty-handed autopilot travel at 0.5 m/s. Approaching,
   caging and carrying speeds are unchanged.
+* **v11b: wing tips, a ring round the big sphere.** It still rolled out sideways while the robot turned towards
+  the bay. The wings only touch the sphere behind its widest point and the net only holds the front, which left
+  about 60° open on each side. Each wing now has a 0.20 m hinged tip (`wing_tip_*_joint`, in `wing_controller`).
+  It swings open while the wing is still folded back, then the wing closes and the tip wraps round the front of
+  the sphere 8 mm clear. Folding goes the other way round: wings back first, then the tips fold flat on the
+  wings' inner faces. Footprint unchanged (0.429 × 0.464 m); `check_footprint.py` now checks the tips too.
 

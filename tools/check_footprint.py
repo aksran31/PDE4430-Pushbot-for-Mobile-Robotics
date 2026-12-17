@@ -173,7 +173,8 @@ def cage_pose(obj, links, joints, clearance=0.012, plate_t=0.012):
             import sys
             sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
             from bay_pusher.cage_geometry import wing_joints
-            q['wing_left_joint'], q['wing_right_joint'] = wing_joints('closed')
+            (q['wing_left_joint'], q['wing_right_joint'],
+             q['wing_tip_left_joint'], q['wing_tip_right_joint']) = wing_joints('closed')
         except ImportError:
             pass
     return q
@@ -284,6 +285,9 @@ def main():
             g_w = net_gap(obj, links, joints, q, ('wing_left_link', 'wing_right_link'))
             good &= 0.0 < g_w < 0.02
             print(f'  {"":13s} side web wings closed: gap {g_w:+.3f}')
+            g_t = net_gap(obj, links, joints, q, ('wing_tip_left_link', 'wing_tip_right_link'))
+            good &= 0.0 < g_t < 0.02
+            print(f'  {"":13s} wing tips round the front: gap {g_t:+.3f}')
         ok &= good
         print(f'  {obj:13s} seat x {seat_x(OBJECTS[obj][1]):.3f}  boom reach {q["boom_1_joint"] * 2:.3f}  '
               f'gate drop {q["gate_joint"]:.3f}  | gap raised {g_up:+.3f}  lowered {g_dn:+.3f}  '

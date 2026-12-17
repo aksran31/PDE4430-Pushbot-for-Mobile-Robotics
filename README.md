@@ -84,6 +84,11 @@ by physical contact only.
 * **Side "web wings"** (big sphere only): two flat flaps hinged at the cradle lips swing forward round the
   sphere's sides. Its widest point is half-way between the cradle and the net, where nothing else touches it.
   With the wings closed every gap is ~0.24 m or less, much smaller than the 0.6 m sphere.
+* **Wing tips** (v11b): a 0.20 m flap hinged at the end of each wing. The wing alone touches the sphere behind
+  its widest point and the net only holds the front, which left about 60° open on each side, and the sphere
+  rolled out there when the robot turned. The tips swing open first, then the wings close and the tips wrap
+  round the front of the sphere (8 mm clear), so wing, tip, net, tip and wing ring it all the way round.
+  Folded, each tip lies flat on its wing's inner face, so the spawn footprint doesn't change.
 * For the small sphere and cylinder the net drops lower (centre 0.16 m) and the wings stay folded.
 
 All the cage poses are **computed** from the object sizes (`bay_pusher/cage_geometry.py`): the net sits ~1.2 cm
@@ -103,6 +108,7 @@ friction), `urdf/inertial_macros.xacro`.
 | Mast + boom | mast at x −0.16 m; boom at 0.86 m height, two prismatic stages (`boom_1_joint`, `boom_2_joint`, 0–0.36 m each) |
 | Web net | V-shaped drop gate on a prismatic joint (`gate_joint`, 0–0.64 m down), 0.16 m tall |
 | Web wings | two revolute joints (`wing_left_joint`, `wing_right_joint`), folded = 0 rad, closed ≈ ∓2.66 rad, 0.18–0.34 m high |
+| Wing tips | two revolute joints at the wing ends (`wing_tip_left_joint`, `wing_tip_right_joint`), folded = 0, open ≈ ±2.01 rad, 0.20 m long |
 | LiDAR | `gpu_lidar`, 720 samples, 0.12–10 m, scan plane 0.37 m: above the cradle and wings, so it sees the walls, pillars, the large sphere and the cylinder |
 | Camera | 640×480, 80° FOV, 10 Hz, at x −0.13 m, z 0.52 m, pitched 0.40 rad down |
 | IMU | on the chassis (tilt guard) |
@@ -152,7 +158,7 @@ the small sphere is red and the large sphere is blue.
 | `/web_cage/command` | std_msgs/String | console, auto_pilot → web_cage | `cage_small` / `cage_large` / `release` / `stow` |
 | `/web_cage/state` | std_msgs/String (latched) | web_cage → console, auto_pilot | e.g. `CAGED_LARGE \| done, side wings closed` |
 | `/cage_controller/commands` | std_msgs/Float64MultiArray | web_cage → cage_controller | [boom_1, boom_2, gate] targets (m) |
-| `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | [wing_left, wing_right] angles (rad) |
+| `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | [wing_left, wing_right, tip_left, tip_right] angles (rad) |
 | `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget` |
 | `/autopilot/state` | std_msgs/String (latched) | auto_pilot → console | e.g. `RUNNING deliver large_sphere: ENTER \| ...` |
 | `/webslinger/large_sphere`, `/small_sphere`, `/cylinder` | geometry_msgs/PointStamped | object_detector → auto_pilot | object centre (robot frame) |
@@ -280,7 +286,7 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 |---|---|
 | `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop, `+`/`-` gear |
 | `C` | cage small sphere / cylinder |
-| `B` | cage big sphere (+ side web wings) |
+| `B` | cage big sphere (+ side web wings and their tips) |
 | `R` / `T` | release (net off the object, then up) / tuck the boom in |
 | `1` `2` `3` | autopilot: deliver small sphere / big sphere / cylinder |
 | `4` | autopilot: deliver all three |
@@ -385,6 +391,8 @@ the details and the build/run steps for each stage).
 | v6 | delivery check, along-the-wall approach | objects that rolled out of the bay are fetched again |
 | v7 | corner-freeze fix, stall watchdog, safe cargo check, RViz clicks | robot no longer drops objects on false alarms |
 | v8 | side web wings, wider casters, big sphere picked up facing the bay, net eased off before release, test keys | big sphere held at the sides; tip-over margin 6.6 → 12.5 cm |
+| v11 | back to the v8 "successful retaining" code, plus real speed + last key on the console, faster travel | robot reaches 0.5 m/s when empty-handed |
+| v11b | hinged wing tips that wrap round the front of the big sphere | sphere ringed all the way round: no side gap to roll out of |
 
 Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
 
