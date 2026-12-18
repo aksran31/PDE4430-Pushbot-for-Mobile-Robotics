@@ -53,6 +53,11 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+# v11n: OFF.  After a reset slam_toolbox can start the new map where the robot IS, not at the start pad, which
+# moved the bay estimate (anchored to the start pad) to the wrong place: after a shuffle the robot carried the
+# objects to where it thought the bay was and found no walls.  Shuffling without a reset worked (e28eb97).
+RESET_SLAM_ON_SHUFFLE = False
+
 try:                                    # SLAM map reset after a shuffle (slam_toolbox's /slam_toolbox/reset)
     from slam_toolbox.srv import Reset as SlamReset
 except ImportError:                     # slam_toolbox not installed: shuffles just don't reset the map
@@ -309,7 +314,7 @@ class AutoPilot(Node):
         places the first scan of the new map at the odometry pose, so the map frame lines up with the start
         pad again, as at launch, and the bay (anchored to the start pad) stays where it is.  The bay estimate
         goes back to the map's bay; the LiDAR walls correct the little odometry drift (up to 0.4 m)."""
-        if not self.use_slam or SlamReset is None:
+        if not RESET_SLAM_ON_SHUFFLE or not self.use_slam or SlamReset is None:
             return False
         if self.slam_reset is None:
             self.slam_reset = self.create_client(SlamReset, '/slam_toolbox/reset')

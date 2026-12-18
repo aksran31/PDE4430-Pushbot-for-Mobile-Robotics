@@ -664,3 +664,19 @@ def test_a_delivered_object_seen_outside_in_front_of_the_bay_is_forgotten():
     assert bay.contents == ['large_sphere']                                # half-hidden sphere, keep it
     assert bay.outside_after_all('large_sphere', bay.point(-1.0))          # in front of the opening
     assert bay.contents == []
+
+
+def test_carrying_the_big_sphere_turns_gently_but_drives_at_full_speed():
+    from bay_pusher.autopilot import GoTo, BIG_CARRY_TURN, BIG_CARRY_ALPHA
+    g = GoTo((0.0, 3.0), carry_x=SEAT_X['large_sphere'], max_speed=0.30, max_turn=0.9)   # goal 90 deg left
+    prev, t = 0.0, 0.0
+    for k in range(30):
+        _, ang, _ = g.step((0.0, 0.0, 0.0), k * 0.1)
+        assert abs(ang) <= BIG_CARRY_TURN + 1e-9
+        assert abs(ang - prev) <= BIG_CARRY_ALPHA * 0.1 + 1e-9         # no sudden start of a turn
+        prev = ang
+    straight = GoTo((3.0, 0.0), carry_x=SEAT_X['large_sphere'], max_speed=0.30)
+    lin = max(straight.step((0.0, 0.0, 0.0), k * 0.1)[0] for k in range(20))
+    assert lin == pytest.approx(0.30, abs=0.01)                          # straight: full carrying speed
+    small = GoTo((0.0, 3.0), carry_x=SEAT_X['small_sphere'], max_turn=0.9)
+    assert max(abs(small.step((0.0, 0.0, 0.0), k * 0.1)[1]) for k in range(5)) > 0.5   # others unchanged

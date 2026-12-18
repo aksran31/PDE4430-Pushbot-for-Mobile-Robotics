@@ -323,6 +323,14 @@ class Detour:
         return 0.22 * scale, clamp(turn, -0.4, 0.4)
 
 
+# v11o: with the BIG sphere caged, turning is what throws it out (straight driving doesn't), so only turning is
+# limited: at most BIG_CARRY_TURN, and no faster change of turn rate than BIG_CARRY_ALPHA (no sudden starts or
+# stops of a turn).  Straight-line speed and everything without the big sphere stay as fast as before.
+BIG_CARRY_X = 0.40                     # carry_x of the big sphere is 0.465, of the small ones 0.247
+BIG_CARRY_TURN = 0.25                  # rad/s
+BIG_CARRY_ALPHA = 0.6                  # rad/s^2 (the controller allows 2.0)
+
+
 class GoTo:
     """Drive to a map-frame point, round obstacles, then face ``heading`` (or None)."""
 
@@ -331,6 +339,10 @@ class GoTo:
     def __init__(self, goal, heading=None, tol=0.12, max_speed=0.45, max_turn=0.9, carry_x=0.0):
         self.goal, self.heading, self.tol = goal, heading, tol
         self.max_speed, self.max_turn, self.carry_x = max_speed, max_turn, carry_x
+        self.big = carry_x >= BIG_CARRY_X
+        if self.big:
+            self.max_turn = min(max_turn, BIG_CARRY_TURN)
+        self._ang, self._ang_t = 0.0, None     # last turn rate sent (for the big sphere's gentle turns)
         self.state = 'DRIVE'
         self.detour = Detour(carry_x=carry_x)
         self._best, self._best_t = None, None
@@ -342,6 +354,17 @@ class GoTo:
         return self._escape is not None
 
     def step(self, pose, now, points=()):
+        out = self._drive(pose, now, points)
+        if not self.big:
+            return out
+        lin, ang = out[0], max(-BIG_CARRY_TURN, min(BIG_CARRY_TURN, out[1]))
+        # ease into and out of turns (the first command too: one 0.1 s control step from standing still)
+        d = BIG_CARRY_ALPHA * (0.1 if self._ang_t is None else max(0.0, now - self._ang_t))
+        ang = max(self._ang - d, min(self._ang + d, ang))
+        self._ang, self._ang_t = ang, now
+        return (lin, ang) + tuple(out[2:])
+
+    def _drive(self, pose, now, points=()):
         """One control step, with a stall watchdog round it: if the wheels are told to move but the robot has
         not moved (3 cm) or turned (0.1 rad) for STALL_TIME, something is holding it (a wall behind it, the
         cage caught on a pillar) - then it tries, in turn, an arc backwards, an arc forwards and a turn, each

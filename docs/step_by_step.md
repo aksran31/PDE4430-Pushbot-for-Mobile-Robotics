@@ -922,4 +922,12 @@ On GitHub they appear under **Tags** (next to the branch menu).
 * **v11j: over the top.** The big sphere's middle is at 0.30 m, only 4 cm below the top of the wings and tips
   (0.34 m): lifted a little, it rode over the top edge, which looks just like phasing through. Their collision
   shapes now reach 0.50 m. They look the same, and the LiDAR and camera only see visuals, so nothing else changes.
+* **v11n: SLAM reset off again.** With v11i's reset, after `X`/`Z` the robot carried objects to where it
+  thought the bay was and found no walls. slam_toolbox's reset can start the new map where the robot is, not
+  at the start pad, which moves the bay estimate (anchored to the start pad) by however far the robot had
+  travelled. `RESET_SLAM_ON_SHUFFLE = False` in `auto_pilot_node.py`: shuffles work as they did in e28eb97.
+* **v11o: gentle turns with the big sphere, full speed otherwise.** The big sphere still got thrown out while
+  the robot turned with it. Only turning is limited now: with the big sphere caged, at most 0.25 rad/s and
+  never a faster change of turn rate than 0.6 rad/s² (no sudden start or stop of a turn). Straight-line
+  carrying speed (0.30 m/s) and all empty-handed driving are as fast as before.
 

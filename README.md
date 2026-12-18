@@ -320,7 +320,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 103 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 104 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -405,8 +405,10 @@ the details and the build/run steps for each stage).
 | v11f | big sphere only counted as delivered if seen in the bay; asking for an object again overrides "already in the bay"; seen outside → forgotten | a sphere that fell out unseen can be delivered again |
 | v11g | collision plates 3 cm thick (net, cradle, wings, wing tips), thickened away from the object | Gazebo can't push the sphere out through a plate ("phasing"): it would have to sink in 15 mm instead of 6 mm |
 | v11h | RViz "Detected objects" shows a caged object in the cage | you can see what the robot is holding |
-| v11i | `X` shuffle / `Z` restart also restart the SLAM map (`/slam_toolbox/reset`) | moved objects no longer confuse SLAM's pose, so the bay stays where it is |
+| v11i | `X` shuffle / `Z` restart also restart the SLAM map (`/slam_toolbox/reset`) | (undone in v11n: the reset could re-centre the map on the robot and move the bay estimate) |
 | v11j | wing and wing-tip collision reaches 0.50 m (still looks 0.18–0.34 m) | the big sphere can't ride up over the plates' top edge |
+| v11n | SLAM map reset on `X` / `Z` switched off again | after a shuffle the bay estimate stays where the bay is |
+| v11o | with the big sphere caged, turning is capped at 0.25 rad/s and eased in/out (0.6 rad/s²); straight speed unchanged | turns no longer throw the big sphere out; everything else stays fast |
 
 Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
 
