@@ -97,9 +97,14 @@ def seated_by_lidar(target, points):
 
 
 def cargo_present(target, points, camera_sees=()):
-    """Is the caged object still there?  LiDAR for the tall ones, camera for the small sphere."""
-    if target in LIDAR_SEES and lidar_near_seat(target, points, band=0.10) >= 3:
-        return True
+    """Is the caged object still there?  LiDAR ONLY for the tall ones, camera for the small sphere.
+
+    The camera must not vouch for the big sphere / cylinder: one that has just slipped out and sits in front
+    of the robot still covers the cage spot in the image (it is big and close), so "camera sees it" kept the
+    check at OK, the slip detection never fired and the robot drove on with an empty cage.  At LiDAR height
+    the only thing that can be at the seat is the caged object itself."""
+    if target in LIDAR_SEES:
+        return lidar_near_seat(target, points, band=0.10) >= 3
     return target in camera_sees
 
 
@@ -340,7 +345,8 @@ class GoTo:
         """One control step, with a stall watchdog round it: if the wheels are told to move but the robot has
         not moved (3 cm) or turned (0.1 rad) for STALL_TIME, something is holding it (a wall behind it, the
         cage caught on a pillar) - then it tries, in turn, an arc backwards, an arc forwards and a turn, each
-        for 1.5 s, away from the nearest obstacle."""
+        for 1.5 s, away from the nearest obstacle.  With something caged it only reverses (straight, then a
+        gentle arc): wiggling forwards or spinning against a pillar can shake the sphere out."""
         x, y, yaw = pose
         if self._escape is not None:
             if now < self._escape[0]:
@@ -356,8 +362,11 @@ class GoTo:
             self.stalls += 1
             near = [(px, py) for px, py in points or () if not (0.0 < px < self.carry_x + 0.08 and abs(py) < 0.36)]
             away = -1.0 if near and min(near, key=lambda q: math.hypot(*q))[1] > 0 else 1.0
-            lin, ang = [(-0.12, 0.4 * away), (0.10, 0.4 * away), (0.0, 0.5 * away)][(self.stalls - 1) % 3]
-            self._escape, self._ref, self._turn_dir = (now + 1.5, lin, ang), None, None
+            moves = [(-0.12, 0.4 * away, 1.5), (0.10, 0.4 * away, 1.5), (0.0, 0.5 * away, 1.5)]
+            if self.carry_x:                   # something caged: only reverse - forward arcs and spins against a
+                moves = [(-0.12, 0.0, 3.0), (-0.10, 0.25 * away, 2.0)]     # pillar shook the sphere loose
+            lin, ang, dur = moves[(self.stalls - 1) % len(moves)]
+            self._escape, self._ref, self._turn_dir = (now + dur, lin, ang), None, None
             self.detour.active = False
             return lin, ang, None
         return out
@@ -838,6 +847,19 @@ class Bay:
         across = 0.22 if len(smalls_in) % 2 == 0 else -0.22
         return along, across
 
+    def outside_after_all(self, name, p):
+        """``name`` is recorded as in the bay but was just seen at map point ``p`` clearly in FRONT of the
+        opening (it rolled out): forget it was delivered.  True if it was forgotten.  (Only in front: a
+        sphere half hidden by a wall looks further away than it is - beyond the back wall - so that is not
+        taken as "outside".)"""
+        if name not in self.contents:
+            return False
+        along, _ = self.to_bay([p])[0]
+        if along < -0.4:
+            self.contents.remove(name)
+            return True
+        return False
+
     def parking_problem(self, target):
         """None if ``target`` can be parked, else why not."""
         smalls_in = [n for n in self.contents if n != 'large_sphere']
@@ -870,6 +892,7 @@ class DeliverController:
     CHECK_TIME = 2.5
     STAGE_DIST = 1.3
     AWAY = 0.6                  # a sighting this far from where the caged object sits = it is not in the cage
+    LIDAR_LOST = 2.0            # s: the LiDAR stopped seeing the big sphere / cylinder in the V this long = lost
 
     def __init__(self, target, bay, timeout=240.0, lined_up=False):
         self.target, self.bay, self.timeout = target, bay, timeout
@@ -893,6 +916,7 @@ class DeliverController:
         self._seen = None
         self._t = None
         self._cargo = ''
+        self._lidar_saw_it, self._lidar_gone = False, None
 
     def observe(self, pose, rel_xy, now):
         """A camera sighting of the target: while carrying, seen away from the cage = it fell out;
@@ -918,6 +942,19 @@ class DeliverController:
         if self.state in (DONE, FAILED):
             return 0.0, 0.0, None
         self._cargo = cargo
+        # big sphere / cylinder: the LiDAR saw it in the V and now has not for LIDAR_LOST s = it really fell out
+        # (e.g. went out sideways, out of the camera's view - the camera check alone missed that).  Only once
+        # the LiDAR has seen it in the cage at least once, so a LiDAR that never sees it can't make it give up.
+        if self.target in LIDAR_SEES and self.state in ('STAGE', 'ENTER', 'REALIGN'):
+            if cargo.startswith('OK'):
+                self._lidar_saw_it, self._lidar_gone = True, None
+            elif self._lidar_saw_it:
+                self._lidar_gone = now if self._lidar_gone is None else self._lidar_gone
+                if now - self._lidar_gone > self.LIDAR_LOST:
+                    self.state, self.lost = FAILED, True
+                    self.message = (f'the {self.target.replace("_", " ")} fell out - '
+                                    'the LiDAR no longer sees it in the cage')
+                    return 0.0, 0.0, None
         if now - self.start > self.timeout and self.state not in ('CHECK', 'TUCK'):
             self.state, self.message = FAILED, 'timed out on the way to the bay'
             return 0.0, 0.0, None
@@ -990,6 +1027,16 @@ class DeliverController:
                 return 0.0, 0.0, None
             if seen or now - self._t > self.CHECK_TIME:
                 self.state, self.message, self._sent = 'TUCK', 'in the bay' if seen else 'not in view - assuming it is in', False
+                # record it NOW, not after the tidy-up: a new command during the tuck (video: "4" pressed while
+                # the wings were folding) replaced this job, the delivery was never recorded, and "all three"
+                # went back into the bay to fetch the big sphere again.
+                # The big sphere is only recorded if it was SEEN in the bay: from the opening it is always in
+                # view (0.6 m wide), so not seeing it means it fell out on the way - recording it anyway made
+                # every later "deliver it" refuse with "already in the bay".
+                if not seen and self.target == 'large_sphere':
+                    self.message = 'not in view - NOT counted as delivered (it may have fallen out)'
+                elif self.target not in self.bay.contents:
+                    self.bay.contents.append(self.target)
             return 0.0, 0.0, None
 
         if self.state == 'TUCK':
@@ -998,7 +1045,6 @@ class DeliverController:
                 return 0.0, 0.0, 'stow'
             if cage_state.startswith('STOWED'):
                 self.state, self.message = DONE, f'{self.target.replace("_", " ")} delivered'
-                self.bay.contents.append(self.target)
             return 0.0, 0.0, None
         return 0.0, 0.0, None
 

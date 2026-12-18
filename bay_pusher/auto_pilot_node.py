@@ -53,6 +53,11 @@ from std_msgs.msg import String
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+try:                                    # SLAM map reset after a shuffle (slam_toolbox's /slam_toolbox/reset)
+    from slam_toolbox.srv import Reset as SlamReset
+except ImportError:                     # slam_toolbox not installed: shuffles just don't reset the map
+    SlamReset = None
+
 from bay_pusher.autopilot import (DONE, FAILED, TILT_LIMIT, Bay, FetchController, GoPlace, Mission,
                                   cargo_present, pick_clicked_object, tilt_angle, to_map, world_to_map)
 
@@ -80,6 +85,7 @@ class AutoPilot(Node):
         self.lookouts = [world_to_map(start, (flat[i], flat[i + 1])) for i in range(0, len(flat) - 1, 2)]
         self.lidar_x = self.get_parameter('lidar_x').value
         self.use_slam = self.get_parameter('use_slam_pose').value
+        self.slam_reset = None           # /slam_toolbox/reset client, made on the first shuffle
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -191,6 +197,9 @@ class AutoPilot(Node):
         rel = (msg.point.x, msg.point.y)
         if name != self.carried():
             self.known[name] = to_map(pose, rel)
+            if self.bay.outside_after_all(name, self.known[name]):
+                self.get_logger().warn(f'the {name.replace("_", " ")} is outside the bay after all: '
+                                       'it can be delivered again')
         if self.job is None:
             return
         if isinstance(self.job, Mission):
@@ -276,15 +285,41 @@ class AutoPilot(Node):
             self.job = GoPlace('clicked point', p, None)
             self.get_logger().info(f'clicked the floor: going to ({p[0]:.2f}, {p[1]:.2f})')
             return
-        if name in self.bay.contents:
-            self.publish_state(f'REFUSED | the {name.replace("_", " ")} is already in the bay')
-            return
+        self.forget_delivery(name)            # clicked it: the driver can see it is not in the bay
         problem = self.bay.parking_problem(name)
         if problem:
             self.publish_state(f'REFUSED | {problem}')
             return
         self.job = Mission([name], self.bay, lookouts=self.lookouts, hint=self.known[name])
         self.get_logger().info(f'clicked the {name.replace("_", " ")}: delivering it')
+
+    def forget_delivery(self, name):
+        """The driver asked for ``name`` by key or click: if it was recorded as delivered, that was wrong
+        (e.g. it fell out unseen) - forget it, so the request is not refused with "already in the bay".
+        It is still never fetched from INSIDE the bay (those sightings are ignored)."""
+        if name in self.bay.contents:
+            self.bay.contents.remove(name)
+            self.get_logger().info(f'the {name.replace("_", " ")} was recorded as in the bay: asked for it '
+                                   'again, so trying again')
+
+    def restart_slam_map(self):
+        """After a shuffle the SLAM map still holds the big sphere and the cylinder at their OLD places (the
+        LiDAR plane, 0.37 m, cuts both).  The scans no longer match the map, SLAM's pose can jump, and then
+        the bay and the objects all seem to be in the wrong place.  So: start a fresh map.  slam_toolbox
+        places the first scan of the new map at the odometry pose, so the map frame lines up with the start
+        pad again, as at launch, and the bay (anchored to the start pad) stays where it is.  The bay estimate
+        goes back to the map's bay; the LiDAR walls correct the little odometry drift (up to 0.4 m)."""
+        if not self.use_slam or SlamReset is None:
+            return False
+        if self.slam_reset is None:
+            self.slam_reset = self.create_client(SlamReset, '/slam_toolbox/reset')
+        if not self.slam_reset.service_is_ready():
+            self.get_logger().warn('no /slam_toolbox/reset service: SLAM map kept (it may get confused)')
+            return False
+        self.slam_reset.call_async(SlamReset.Request())
+        self.bay.opening, self.bay.heading = tuple(self.bay.map_opening), self.bay.map_heading
+        self.get_logger().info('objects shuffled: SLAM map restarted')
+        return True
 
     def publish_known(self):
         """Markers where each object was last seen - something to click on in RViz."""
@@ -318,7 +353,9 @@ class AutoPilot(Node):
             self.job = None
             self.send(0.0, 0.0)
             self.bay.contents, self.known = [], {}
-            self.publish_state('IDLE | objects shuffled: forgot where they were')
+            restarted = self.restart_slam_map()
+            self.publish_state('IDLE | objects shuffled: forgot where they were'
+                               + ('; SLAM map restarted' if restarted else ''))
             return
         if self.pose is None:
             self.get_logger().warn('no pose yet - is the simulation running?')
@@ -330,6 +367,7 @@ class AutoPilot(Node):
             todo = [n for n in TARGETS.values() if n not in self.bay.contents]
             self.job = Mission(todo, self.bay, lookouts=self.lookouts)
         elif verb == 'deliver' and what in TARGETS:
+            self.forget_delivery(TARGETS[what])  # asked for it by name: the driver knows it is not in the bay
             problem = self.bay.parking_problem(TARGETS[what])
             if problem:
                 self.publish_state(f'REFUSED | {problem}')

@@ -69,6 +69,8 @@ class SpideyConsole(Node):
         self.lin = self.ang = 0.0              # what this console is commanding
         self.odom_lin = self.odom_ang = 0.0    # what the robot is actually doing (from /odom)
         self.last_key = '-'
+        self.drive_key = '-'                   # the drive key being held (shown while it is)
+        self.auto_job = ''                     # the autopilot job started from this console
         self.cage_state = 'waiting for /web_cage/state ...'
         self.auto_state = 'waiting for /autopilot/state ...'
         self.cargo = ''
@@ -105,6 +107,8 @@ class SpideyConsole(Node):
 
     def on_auto_state(self, msg):
         self.auto_state = msg.data
+        if not msg.data.startswith('RUNNING'):
+            self.auto_job = ''                     # finished / cancelled: the next job may be an RViz click
         if msg.data.startswith('TILT'):            # tilt guard tripped: stop driving too
             self.keys.stop()
         self.show()
@@ -131,6 +135,8 @@ class SpideyConsole(Node):
     def on_key(self, key):
         k = key.lower() if len(key) == 1 else key
         self.last_key = KEY_NAMES.get(k, f'{key!r} (not used)')
+        if self.keys.takes_control(key) and k != ' ':
+            self.drive_key = self.last_key
         if self.autopilot_driving and self.keys.takes_control(key):
             self.auto_pub.publish(String(data='cancel'))
             self.auto_state = 'CANCELLED | driver took over'
@@ -140,6 +146,7 @@ class SpideyConsole(Node):
         elif cmd == 'tool:restart':
             self.restart()
         elif cmd and cmd.startswith('auto:'):
+            self.auto_job = self.last_key
             self.auto_pub.publish(String(data=cmd[5:]))
         elif cmd:
             self.cage_pub.publish(String(data=cmd))
@@ -179,12 +186,22 @@ class SpideyConsole(Node):
         except OSError as e:
             self.auto_state = f'SHUFFLE FAILED | {e}'
 
+    def active(self):
+        """What is in control right now: the held drive key, the cage creep, the autopilot job, or nothing."""
+        if self.keys.creeping:
+            return 'creep (caging)'
+        if self.keys.holding(self.wall_time()):
+            return self.drive_key + ' (held)'
+        if self.autopilot_driving:
+            return 'auto ' + (self.auto_job or '(RViz click)')
+        return 'stopped'
+
     def show(self):
         """Redraw the two status lines IN PLACE under the help text (nothing scrolls away)."""
         width = max(20, shutil.get_terminal_size((80, 24)).columns - 1)
         gear = 'CREEP' if self.keys.creeping else self.keys.gear_name
-        drive = (f'  [{gear}]  key: {self.last_key:<16}  robot {self.odom_lin:+.2f} m/s  '
-                 f'turn {self.odom_ang:+.2f} rad/s')
+        drive = (f'  [{gear}]  ACTIVE: {self.active():<22} robot {self.odom_lin:+.2f} m/s  '
+                 f'turn {self.odom_ang:+.2f} rad/s   last key: {self.last_key}')
         cargo = f'  [cargo {self.cargo}]' if self.cargo and not self.cargo.startswith('EMPTY') else ''
         cage = f'  cage: {self.cage_state}{cargo}'
         auto = f'  auto: {self.auto_state}'

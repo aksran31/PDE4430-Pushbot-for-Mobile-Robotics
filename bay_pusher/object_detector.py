@@ -91,8 +91,17 @@ class ObjectDetector(Node):
             if d is not None:
                 dets[name] = d
 
+        caged = vision.in_cage(blobs, self.camera)
         markers = MarkerArray()
+        # an object in the cage: drawn IN the cage (it moves with the robot).  Its own distance can't be
+        # trusted - it is cut off by the bottom of the image - so it gets no ordinary marker.
+        for k, name in enumerate(caged):
+            x, y, _ = vision.CAGE_SPOT[name]
+            markers.markers.append(self.marker(10 + k, name, vision.Detection(name, x, y, 0.0, 0.0, True),
+                                               msg.header.stamp))
         for i, (name, d) in enumerate(dets.items()):
+            if name in caged:
+                continue
             if name == 'bay_strip' and d.reliable:
                 pose = PoseStamped()
                 pose.header.stamp, pose.header.frame_id = msg.header.stamp, self.frame
@@ -107,7 +116,7 @@ class ObjectDetector(Node):
             markers.markers.append(self.marker(i, name, d, msg.header.stamp))
         if markers.markers:
             self.marker_pub.publish(markers)
-        self.cargo_pub.publish(String(data=','.join(vision.in_cage(blobs, self.camera))))
+        self.cargo_pub.publish(String(data=','.join(caged)))
         if self.get_parameter('publish_debug_image').value:
             self.debug_pub.publish(bgr_to_image(vision.draw_debug(bgr, blobs, dets), msg.header))
 
