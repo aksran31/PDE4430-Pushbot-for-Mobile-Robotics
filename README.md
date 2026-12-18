@@ -1,182 +1,210 @@
-# Webslinger — PDE4430 Mobile Robotics coursework
+# Halo — a caging delivery robot
 
-A Spider-Man themed ("black suit") mobile robot for ROS 2 Jazzy + Gazebo Harmonic that finds the three objects
-in the `assessment_bay` world (large sphere, small sphere, upright cylinder) and delivers them through the opening
-into the loading bay. It can be driven by hand from a keyboard console, or run fully autonomously.
+**PDE4430 Mobile Robotics coursework · Middlesex University Dubai · ROS 2 Jazzy + Gazebo Harmonic**
 
-![Webslinger: stowed inside the 0.5 m start pad (left), caging the large sphere (right)](images/webslinger_v8.png)
+Halo is a small differential-drive robot that finds the three objects in the `assessment_bay` world (a large
+sphere, a small sphere and an upright cylinder) and delivers each one through the opening into the loading bay.
+Instead of pushing or gripping, she **cages** each object: a net drops in front of it and pulls it into a V
+cradle, and for the large sphere two hinged wings close round it to form a ring. You can drive her from a
+keyboard console, send her to points by clicking in RViz, or let her run the whole task on her own.
 
-**Video:** _add your video link here_
+![Halo carrying the large sphere, ringed by her net, wings and wing tips](images/halo_carrying_large_sphere.png)
+
+**Video demonstration:** [watch on Google Drive](https://drive.google.com/file/d/1FXN6pZ9wKB_rZUhKPCvvwrOR4NbUjGM-/view?usp=sharing) · **Repository:** [github.com/aksran31/PDE4430-Pushbot-for-Mobile-Robotics](https://github.com/aksran31/PDE4430-Pushbot-for-Mobile-Robotics)
 
 ---
 
 ## Contents
+
 1. [Quick start](#1-quick-start)
-2. [Approach: why a "web cage"](#2-approach-why-a-web-cage)
-3. [The robot (URDF)](#3-the-robot-urdf)
-4. [Software architecture](#4-software-architecture)
-5. [How the autonomy works](#5-how-the-autonomy-works)
-6. [Safety checks](#6-safety-checks)
-7. [Using it](#7-using-it)
-8. [Testing and tools](#8-testing-and-tools)
-9. [Coursework rules: how they are met](#9-coursework-rules-how-they-are-met)
-10. [Known limitations](#10-known-limitations)
-11. [Design history](#11-design-history)
-12. [Use of AI tools](#12-use-of-ai-tools)
+2. [Video demonstration](#2-video-demonstration)
+3. [How the brief is met](#3-how-the-brief-is-met)
+4. [Design approach](#4-design-approach)
+5. [The robot model](#5-the-robot-model)
+6. [Software architecture](#6-software-architecture)
+7. [Autonomy](#7-autonomy)
+8. [Safety checks](#8-safety-checks)
+9. [Using Halo](#9-using-halo)
+10. [Testing and tools](#10-testing-and-tools)
+11. [Simulation speed](#11-simulation-speed)
+12. [Known limitations](#12-known-limitations)
+13. [Development history](#13-development-history)
+14. [Git repository and workflow](#14-git-repository-and-workflow)
+15. [Use of AI tools](#15-use-of-ai-tools)
+16. [References](#16-references)
 
 ---
 
 ## 1. Quick start
 
-Tested on Ubuntu 24.04 (WSL2) with ROS 2 Jazzy and Gazebo Harmonic.
+Tested on Ubuntu 24.04 under WSL2, with ROS 2 Jazzy and Gazebo Harmonic.
 
 ```bash
-# workspace with this package and the assessment world
 mkdir -p ~/ros2_ws/src && cd ~/ros2_ws/src
 git clone https://github.com/aksran31/PDE4430-Pushbot-for-Mobile-Robotics.git
-git clone <assessment world repo>            # provides the package assessment_bay
+git clone https://github.com/sameerkishore/ros2_assessment_world.git   # the assessment world (assessment_bay package)
 
 cd ~/ros2_ws
 rosdep install --from-paths src --ignore-src -r -y
 colcon build --symlink-install
 source install/setup.bash
+```
 
-# terminal 1: Gazebo world + robot + controllers + perception + autopilot + SLAM + RViz
+```bash
+# Terminal 1 — world, robot, controllers, perception, autopilot, SLAM and RViz
 ros2 launch bay_pusher simulation.launch.py
 
-# terminal 2: the keyboard console (drive, cage, autopilot)
+# Terminal 2 — keyboard console
 ros2 run bay_pusher spidey_console
 ```
 
-Useful launch options:
-
-| Option | Default | What it does |
+| Launch option | Default | Effect |
 |---|---|---|
-| `layout:=random` | `fixed` | objects at random positions (the world's own spawner) |
+| `layout:=random` | `fixed` | objects placed at random by the world's own spawner |
 | `slam:=false` | `true` | no SLAM; the autopilot uses wheel odometry |
 | `rviz:=false` | `true` | no RViz window |
-| `render_engine:=ogre2` | `ogre` | nicer rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
-| `spawn_objects:=false` | `true` | empty arena (e.g. for a clean SLAM map) |
-| `headless:=true` | `false` | Gazebo without its own window (watch in RViz): the biggest speed-up under WSL |
-| `camera_lite:=true` | `false` | 320×240 camera at 5 Hz instead of 640×480 at 10 Hz: less rendering, higher real-time factor |
+| `headless:=true` | `false` | Gazebo without its own window (watch in RViz) |
+| `spawn_objects:=false` | `true` | empty arena, e.g. for a clean SLAM map |
+| `render_engine:=ogre2` | `ogre` | better rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
+| `camera_lite:=true` | `false` | 320×240 camera at 5 Hz; faster, but see [limitations](#12-known-limitations) |
+
+> The code keeps the project's original working name in a few identifiers (`webslinger`, `spidey_console`,
+> `/webslinger/...` topics). They refer to Halo.
 
 ---
 
-## 2. Approach: why a "web cage"
+## 2. Video demonstration
 
-The three objects need different handling:
+**▶ [Watch the 5-minute demonstration with voice-over on Google Drive](https://drive.google.com/file/d/1FXN6pZ9wKB_rZUhKPCvvwrOR4NbUjGM-/view?usp=sharing)**
 
-| Object | Size | Problem |
+| Time | What it shows |
+|---|---|
+| 0:00 | Title and introduction |
+| 0:05 | Teleoperation from the keyboard console; every cage movement (boom, net, wing tips, wings) |
+| 1:05 | Autonomous delivery of the large sphere: wall line-up, caging, carrying, release in the bay |
+| 2:10 | The small sphere, with obstacle avoidance round a pillar |
+| 2:50 | RViz click-to-fetch: the cylinder collected and delivered; driving home |
+| 3:35 | Objects shuffled to a new random layout (`X`), then a fresh autonomous delivery |
+
+---
+
+## 3. How the brief is met
+
+| Requirement | How Halo meets it |
+|---|---|
+| Fits 0.5 × 0.5 m at spawn | 0.429 × 0.478 m with everything folded, checked by `tools/check_footprint.py` |
+| URDF loads and moves in Gazebo | `urdf/webslinger.urdf.xacro` + ros2_control (diff drive, cage and wing controllers) |
+| Design suited to the large sphere | V cradle + pull-in net + ring of wings: the sphere is enclosed, not pushed |
+| Responds to ROS messages | `/cmd_vel`, `/web_cage/command`, `/autopilot/command` (see [§6](#6-software-architecture)) |
+| Objects respond to contact | every moving part has collision shapes; objects are moved only by contact |
+| Works with all three shapes | the cage poses are computed from each object's size; wings only for the large sphere |
+| Teleoperation tools, sensor visualisation | keyboard console with live status; RViz with LiDAR, camera detections, SLAM map, object markers |
+| Autonomous strategies | camera object detection, bay detection (camera strip + LiDAR walls), full autonomous delivery |
+| No ground-truth topics, no attaching or teleporting | perception uses only the robot's own camera, LiDAR and IMU; no attach plugins, joints or pose services |
+| Regular, logical commits | one commit per logical change; versions tagged (`v6`, `v7`) |
+
+---
+
+## 4. Design approach
+
+| Object | Size | Challenge |
 |---|---|---|
-| Large sphere | Ø 0.6 m, 1 kg | wider than the robot; rolls away from anything that only pushes it |
+| Large sphere | Ø 0.6 m, 1 kg | wider than the robot; rolls off anything that only pushes it |
 | Small sphere | Ø 0.2 m | rolls easily; too low for the LiDAR to see |
-| Cylinder | Ø 0.2 × 0.4 m, upright | can topple if pushed high or low |
+| Cylinder | Ø 0.2 × 0.4 m, upright | can topple if pushed too high or too low |
 
-Pushing alone (a bulldozer blade or open V) works on a straight line, but every turn lets a sphere roll off.
-Grippers and folding "wings" are common and struggle with a 0.6 m sphere on a 0.5 m robot. So Webslinger
-**cages** the object instead of gripping it: it encloses the object loosely, so it can't escape, and moves it
-by physical contact only.
+A pushing blade works on straight lines, but every turn lets a sphere roll away, and a gripper big enough for a
+0.6 m sphere doesn't fit a 0.5 m robot. Halo **cages** instead: she encloses the object loosely so it can't
+escape, and moves it purely by contact.
 
-* A **V-shaped cradle** at the front centres any round object in front of the robot.
-* A **two-stage telescopic boom** on top of the mast carries a **V-shaped "web net"** that drops down in front of
-  the object.
-* **Pull-in cage:** the net goes out ~15 cm *beyond* the object, drops onto clear floor, then the boom pulls back
-  until the net closes round the object and draws it snugly into the V. The net can therefore never land on top
-  of the object, and a half-seated object is pulled in.
-* **Side "web wings"** (big sphere only): two flat flaps hinged at the cradle lips swing forward round the
-  sphere's sides. Its widest point is half-way between the cradle and the net, where nothing else touches it.
-  With the wings closed every gap is ~0.24 m or less, much smaller than the 0.6 m sphere.
-* **Thick collision plates** (v11g): the net, cradle, wings and wing tips LOOK 1.2 cm thin but collide as 3 cm
-  plates. Gazebo pushes an object out through the far side of a plate once it sinks in more than half the
-  plate's thickness (6 mm for 1.2 cm). Each plate is thickened on the side away from the object, so the gaps
-  round it are unchanged; `tools/check_footprint.py` measures them.
-* **Wing tips** (v11b): a 0.20 m flap hinged at the end of each wing. The wing alone touches the sphere behind
-  its widest point and the net only holds the front, which left about 60° open on each side, and the sphere
-  rolled out there when the robot turned. The tips swing open first, then the wings close and the tips wrap
-  round the front of the sphere (8 mm clear), so wing, tip, net, tip and wing ring it all the way round.
-  Folded, each tip lies flat on its wing's inner face, so the spawn footprint doesn't change.
-* For the small sphere and cylinder the net drops lower (centre 0.16 m) and the wings stay folded.
+- **V cradle.** Two angled plates at the front centre any round object.
+- **Telescopic boom and net.** A two-stage boom at 0.86 m carries a V-shaped net on a drop joint.
+- **Pull-in caging.** The net reaches about 15 cm *beyond* the object, drops onto clear floor, then the boom pulls
+  back until the net draws the object snugly into the cradle. The net can never land on top of the object, and a
+  half-seated object gets pulled in.
+- **Wings and wing tips (large sphere only).** Two wings hinged at the cradle's edges swing round the sphere's
+  sides, and a 0.20 m tip on each wing wraps round the front. Together with the net and cradle they form a closed
+  ring with about 8 mm of clearance.
+- **Computed, not hand-tuned.** Every cage pose comes from the object sizes (`cage_geometry.py`), so the net sits
+  about 1.2 cm from each object and the wings 8 mm from the sphere: held, not squeezed.
+- **Robust collisions.** The plates *look* 1.2 cm thin but collide as 3 cm plates, thickened away from the object
+  so clearances don't change. The wings' and tips' collision reaches 0.50 m high so the sphere can't ride over
+  them. The sensors only see the visual parts, so none of this affects them.
 
-All the cage poses are **computed** from the object sizes (`bay_pusher/cage_geometry.py`): the net sits ~1.2 cm
-from each object and the wings 8 mm from the big sphere. A cage, not a clamp: the object is held, not squeezed.
+| Caging the cylinder | The large sphere delivered |
+|---|---|
+| ![Halo lowering her net to cage the cylinder](images/halo_caging_cylinder.png) | ![The large sphere parked in the bay as Halo backs out](images/halo_large_sphere_delivered.png) |
 
 ---
 
-## 3. The robot (URDF)
+## 5. The robot model
 
-Files: `urdf/webslinger.urdf.xacro` (links/joints), `urdf/webslinger.gazebo.xacro` (ros2_control, sensors,
-friction), `urdf/inertial_macros.xacro`.
+Files: `urdf/webslinger.urdf.xacro` (links and joints), `urdf/webslinger.gazebo.xacro` (ros2_control,
+sensors, friction), `urdf/inertial_macros.xacro`.
 
 | Part | Details |
 |---|---|
-| Base | 4 kg chassis (low centre of mass), differential drive: wheels r 0.05 m at y ±0.20 m; three frictionless casters at (0.15, ±0.17) and (−0.17, 0) |
-| Cradle | V plates, apex x 0.13 m, lips (0.22, ±0.21) m, 0.04–0.34 m high; cheek plates close the gap to the wheels |
-| Mast + boom | mast at x −0.16 m; boom at 0.86 m height, two prismatic stages (`boom_1_joint`, `boom_2_joint`, 0–0.36 m each) |
-| Web net | V-shaped drop gate on a prismatic joint (`gate_joint`, 0–0.64 m down), 0.16 m tall |
-| Web wings | two revolute joints (`wing_left_joint`, `wing_right_joint`), folded = 0 rad, closed ≈ ∓2.66 rad, 0.18–0.34 m high |
-| Wing tips | two revolute joints at the wing ends (`wing_tip_left_joint`, `wing_tip_right_joint`), folded = 0, open ≈ ±2.01 rad, 0.20 m long |
-| LiDAR | `gpu_lidar`, 720 samples, 0.12–10 m, scan plane 0.37 m: above the cradle and wings, so it sees the walls, pillars, the large sphere and the cylinder |
-| Camera | 640×480, 80° FOV, 10 Hz, at x −0.13 m, z 0.52 m, pitched 0.40 rad down |
-| IMU | on the chassis (tilt guard) |
+| Base | 4 kg chassis, differential drive (wheel radius 0.05 m at y = ±0.20 m), three casters |
+| Cradle | V plates, apex at x 0.13 m, lips at (0.22, ±0.21) m, 0.04–0.34 m high |
+| Boom | two prismatic stages (`boom_1_joint`, `boom_2_joint`, 0–0.36 m each), 30 N |
+| Net | V-shaped drop gate (`gate_joint`, 0–0.64 m), 0.16 m tall |
+| Wings | `wing_left_joint`, `wing_right_joint`: revolute, 8 N·m, closed ≈ ∓2.66 rad |
+| Wing tips | `wing_tip_left_joint`, `wing_tip_right_joint`: revolute, 6 N·m, open ≈ ±2.01 rad |
+| LiDAR | 720 samples, 0.12–10 m, scan plane 0.37 m (above the cage; sees walls, pillars, large sphere, cylinder) |
+| Camera | 640×480, 80° field of view, 10 Hz, pitched 0.40 rad down |
+| IMU | on the chassis, for the tilt guard |
 
-**Footprint:** with every joint at 0 the robot measures 0.429 × 0.478 m and fits the 0.5 m start pad
-(`tools/check_footprint.py`).
-
-**Stability:** `tools/check_stability.py` computes the centre of mass from the URDF and compares it with the
-wheel/caster support polygon. With the boom out round the big sphere the margin is 12.5 cm (≈27 N sideways push
-at sphere height to tip it).
-
-**Theme:** black suit with white web lines. Red and blue are only used where the camera can't see them, because
-the small sphere is red and the large sphere is blue.
+- **Footprint:** 0.429 × 0.478 m folded (`tools/check_footprint.py`, which also checks every cage clearance).
+- **Stability:** total mass 6.6 kg; the centre of mass sits 11.5 cm inside the support polygon with the large
+  sphere caged, so it takes about a 25 N sideways push at sphere height to tip her (`tools/check_stability.py`).
+- **Colours:** black with white lines. Red and blue are kept where the camera can't see them, because the small
+  sphere is red and the large sphere is blue.
 
 ---
 
-## 4. Software architecture
+## 6. Software architecture
 
 ### Nodes
 
-| Node | Package | Written by me? | Job |
-|---|---|---|---|
-| `spidey_console` | bay_pusher | yes | keyboard teleop: drive, cage, autopilot and test keys; live status |
-| `web_cage` | bay_pusher | yes | runs the cage safely: step sequence, stall/timeout checks, wings |
-| `object_detector` | bay_pusher | yes | camera → object positions, yellow strip, cargo check |
-| `auto_pilot` | bay_pusher | yes | autonomous fetch / deliver / go-to behaviours, cargo check, tilt guard, RViz clicks |
-| `scan_filter` | bay_pusher | yes | removes the robot's own cage and cargo from the scan before SLAM |
-| `robot_state_publisher` | ROS 2 | no | URDF → TF for every link |
-| `controller_manager` + controllers | ros2_control / gz_ros2_control | no | `diff_drive_controller`, `cage_controller`, `wing_controller`, `joint_state_broadcaster` |
-| `parameter_bridge` | ros_gz_bridge | no | clock, LiDAR, camera, IMU from Gazebo to ROS |
-| `slam_toolbox` (online async) | slam_toolbox | no | map + drift-corrected pose (`map → odom`) |
-| `rviz2` | rviz2 | no | visualisation, click goals |
+| Node | Source | Role |
+|---|---|---|
+| `spidey_console` | this package | keyboard teleop: drive, cage, autopilot and test keys, live status line |
+| `web_cage` | this package | runs every cage action as safe, ordered steps with stall and timeout checks |
+| `object_detector` | this package | camera → object positions, bay strip, "what's in the cage" |
+| `auto_pilot` | this package | autonomous fetch, deliver and go-to behaviours, cargo check, tilt guard, RViz clicks |
+| `scan_filter` | this package | removes the robot's own cage and cargo from the scan before SLAM |
+| `robot_state_publisher` | ROS 2 | URDF → TF |
+| `controller_manager` + controllers | ros2_control | `diff_drive_controller`, `cage_controller`, `wing_controller`, `joint_state_broadcaster` |
+| `parameter_bridge` | ros_gz_bridge | clock, LiDAR, camera and IMU from Gazebo to ROS |
+| `slam_toolbox` (online async) | slam_toolbox | map and drift-corrected pose (`map → odom`) |
+| `rviz2` | rviz2 | visualisation and click goals |
 
-**Why these existing nodes:**
-* **ros2_control:** the standard way to drive joints in Gazebo and on real hardware. The same controllers would
-  run on a real robot with a different hardware plugin.
-* **slam_toolbox:** gives a drift-corrected pose from the LiDAR. Wheel odometry alone drifts after a few turns,
-  and the bay must be hit to within a few centimetres.
-* **ros_gz_bridge:** the official link between Gazebo topics and ROS topics.
-* **RViz:** its standard click tools give a "click to send the robot there" interface for free.
+**Why these existing nodes?** **ros2_control** is the standard way to drive joints, in simulation and on real
+hardware. **slam_toolbox** corrects wheel-odometry drift with the LiDAR, which matters because the bay has to be
+hit within a few centimetres. **ros_gz_bridge** is the official Gazebo–ROS link. **RViz** gives click-to-goal
+for free.
 
-### Topics and messages (created by this package)
+### Topics created by this package
 
 | Topic | Type | From → to | Content |
 |---|---|---|---|
-| `/cmd_vel` | geometry_msgs/TwistStamped | console or auto_pilot → diff_drive_controller | drive command |
-| `/web_cage/command` | std_msgs/String | console, auto_pilot → web_cage | `cage_small` / `cage_large` / `release` / `stow` |
+| `/cmd_vel` | geometry_msgs/TwistStamped | console, auto_pilot → diff_drive_controller | drive command |
+| `/web_cage/command` | std_msgs/String | console, auto_pilot → web_cage | `cage_small`, `cage_large`, `release`, `stow` |
 | `/web_cage/state` | std_msgs/String (latched) | web_cage → console, auto_pilot | e.g. `CAGED_LARGE \| done, side wings closed` |
-| `/cage_controller/commands` | std_msgs/Float64MultiArray | web_cage → cage_controller | [boom_1, boom_2, gate] targets (m) |
-| `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | [wing_left, wing_right, tip_left, tip_right] angles (rad) |
+| `/cage_controller/commands` | std_msgs/Float64MultiArray | web_cage → cage_controller | boom and net targets (m) |
+| `/wing_controller/commands` | std_msgs/Float64MultiArray | web_cage → wing_controller | wing and tip angles (rad) |
 | `/autopilot/command` | std_msgs/String | console → auto_pilot | `deliver_small/large/cylinder/all`, `go_bay`, `go_home`, `cancel`, `forget` |
-| `/autopilot/state` | std_msgs/String (latched) | auto_pilot → console | e.g. `RUNNING deliver large_sphere: ENTER \| ...` |
-| `/webslinger/large_sphere`, `/small_sphere`, `/cylinder` | geometry_msgs/PointStamped | object_detector → auto_pilot | object centre (robot frame) |
-| `/webslinger/bay_strip` | geometry_msgs/PoseStamped | object_detector → auto_pilot | yellow strip centre + direction |
-| `/webslinger/cargo_visible` | std_msgs/String | object_detector → auto_pilot | objects seen where a caged one would be |
-| `/webslinger/cargo` | std_msgs/String (latched) | auto_pilot → console | `OK large_sphere` / `NOT SEEN …` / `EMPTY` |
-| `/webslinger/markers`, `/autopilot/known_objects` | visualization_msgs/MarkerArray | → RViz | detections; where each object was last seen |
-| `/webslinger/debug_image` | sensor_msgs/Image | object_detector → RViz | camera image with boxes and distances |
-| `/scan_filtered` | sensor_msgs/LaserScan | scan_filter → slam_toolbox | scan without the robot's own cage |
+| `/autopilot/state` | std_msgs/String (latched) | auto_pilot → console | e.g. `RUNNING deliver large_sphere: ENTER \| …` |
+| `/webslinger/large_sphere`, `/small_sphere`, `/cylinder` | geometry_msgs/PointStamped | object_detector → auto_pilot | object centre in the robot frame |
+| `/webslinger/bay_strip` | geometry_msgs/PoseStamped | object_detector → auto_pilot | yellow strip centre and direction |
+| `/webslinger/cargo_visible` | std_msgs/String | object_detector → auto_pilot | objects the camera sees in the cage |
+| `/webslinger/cargo` | std_msgs/String (latched) | auto_pilot → console | `OK`, `OK (camera)`, `NOT SEEN` or `EMPTY` |
+| `/webslinger/markers`, `/autopilot/known_objects` | visualization_msgs/MarkerArray | → RViz | live detections; last known object positions |
+| `/webslinger/debug_image` | sensor_msgs/Image | object_detector → RViz | camera image with detection boxes and distances |
+| `/scan_filtered` | sensor_msgs/LaserScan | scan_filter → slam_toolbox | scan without the robot's own parts |
 | `/goal_pose`, `/clicked_point` | PoseStamped / PointStamped | RViz → auto_pilot | click goals |
 
-Inputs from Gazebo (via the bridge): `/scan`, `/camera/image`, `/camera/camera_info`, `/imu`, `/clock`.
+Inputs from Gazebo: `/scan`, `/camera/image`, `/camera/camera_info`, `/imu`, `/clock`.
 From ros2_control: `/odom`, `/joint_states`.
 
 ### Information flow
@@ -185,129 +213,149 @@ From ros2_control: `/odom`, `/joint_states`.
 flowchart LR
   subgraph Gazebo
     CAM[camera] & LID[LiDAR] & IMU[IMU]
-    J[wheels / boom / net / wings]
+    J[wheels · boom · net · wings]
   end
   CAM -->|/camera/image| OD[object_detector]
   LID -->|/scan| AP[auto_pilot]
   LID -->|/scan| SF[scan_filter] -->|/scan_filtered| SLAM[slam_toolbox]
   SLAM -->|TF map→odom| AP
   IMU -->|/imu| AP
-  OD -->|/webslinger/* objects, strip, cargo| AP
+  OD -->|objects · strip · cargo| AP
   CON[spidey_console] -->|/autopilot/command| AP
   CON -->|/web_cage/command| WC[web_cage]
   CON -->|/cmd_vel| DD[diff_drive_controller]
   AP -->|/cmd_vel| DD
   AP -->|/web_cage/command| WC
-  WC -->|/cage_controller, /wing_controller commands| CC[cage + wing controllers]
+  WC -->|joint targets| CC[cage + wing controllers]
   DD & CC --> J
   J -->|/joint_states| WC
   WC -->|/web_cage/state| AP & CON
-  AP -->|/autopilot/state, /webslinger/cargo| CON
-  RV[RViz] -->|/goal_pose, /clicked_point| AP
+  AP -->|/autopilot/state · /webslinger/cargo| CON
+  RV[RViz] -->|/goal_pose · /clicked_point| AP
 ```
 
-To see the live graph: `rqt_graph` (Plugins → Introspection → Node Graph) while the simulation runs.
-_(Add a screenshot here: `images/rqt_graph.png`.)_
+### RQT graph
+
+The live node graph, captured with `rqt_graph` while the simulation was running:
+
+![RQT graph of Halo's nodes and topics](images/rqt_graph.png)
+
+To regenerate it: start the simulation and the console, then run `rqt_graph`, choose **Nodes/Topics (all)** and
+press refresh.
 
 ### Code structure
 
-The ROS nodes are thin; the logic lives in plain Python modules, so it can be unit-tested without ROS or Gazebo.
+The ROS nodes are thin wrappers. The logic lives in plain Python modules, so it can be tested without ROS or
+Gazebo.
 
 | Module | Contents |
 |---|---|
-| `cage_geometry.py` | object sizes → cage joint targets, net/wing clearances, wing angles |
-| `cage_sequencer.py` | `CageSequencer` (step order, stall/timeout rules) and `WebCage` (adds the wings) |
-| `vision.py` | HSV colour segmentation, pinhole camera model, object range from edge rays, strip detection |
-| `autopilot.py` | `FetchController`, `DeliverController`, `Mission`, `GoTo`, `Detour`, `Bay` (wall matching), helpers |
-| `console_keys.py` | key → command logic for the console (hold-to-drive, gears, carry turn limit) |
+| `cage_geometry.py` | object sizes → cage joint targets, clearances, wing and tip angles |
+| `cage_sequencer.py` | `CageSequencer` (step order, stall and timeout rules) and `WebCage` (adds the wings) |
+| `vision.py` | HSV colour segmentation, pinhole camera model, range from edge rays, strip and cage detection |
+| `autopilot.py` | `FetchController`, `DeliverController`, `Mission`, `GoTo`, `Detour`, `Bay`, cargo checks |
+| `console_keys.py` | key handling for the console: hold-to-drive, gears, carry turn limit |
 | `*_node.py`, `spidey_console.py`, `object_detector.py`, `scan_filter.py` | ROS wrappers |
 
 ---
 
-## 5. How the autonomy works
+## 7. Autonomy
 
-### Finding things
-* **Objects** are found only with the **camera** (`vision.py`). Each colour is segmented in HSV. The distance
-  comes from the angle between the rays to the object's left and right edges (`distance = r / sin(half-angle)`),
-  and implausible blobs are rejected (shape, implied height). Objects cut off by the image border are not
-  reported, because their size, and so their distance, would be wrong. A sighting is converted to the map frame
-  using the robot's SLAM pose.
-* **The bay** comes from three sources:
-  1. its fixed position in the static map (`config/params.yaml`, from the world README), like a prebuilt map;
-  2. the **yellow strip**, seen whole by the camera, nudges the estimate (capped at 0.25 m);
-  3. the **LiDAR** matches the bay's three-wall shape in the scan and moves the estimate onto it (capped at 0.4 m).
-     This also works when a caged sphere blocks the camera.
+### Perception
+
+- **Objects** come only from the **camera**. Each colour is segmented in HSV, and distance comes from the angle
+  between the rays to the object's left and right edges (`distance = r / sin(half-angle)`). Implausible blobs,
+  and objects cut off by the image edge, are rejected. Sightings are placed on the map using the SLAM pose.
+- **The bay** combines three sources:
+  1. its position in the static map (`config/params.yaml`), like a prebuilt map;
+  2. the **yellow strip** seen by the camera, which nudges the estimate (by at most 0.25 m);
+  3. the **LiDAR**, which matches the bay's three-wall shape (shift at most 0.4 m, turn at most 3.4°). This
+     still works when a caged sphere blocks the camera.
+
+| What the camera sees | RViz: SLAM map and LiDAR |
+|---|---|
+| ![Camera view with detection boxes and distances for the large and small spheres](images/halo_camera_detections.png) | ![RViz showing the SLAM map, the LiDAR scan in yellow and the robot](images/halo_rviz_slam_map.png) |
 
 ### Behaviours (state machines in `autopilot.py`)
-* **Fetch:**
-  * `SEARCH` (turn on the spot) → `ROAM` (drive to look-out points) → `TURN` → `APPROACH` (steer at the object,
-    LiDAR obstacle avoidance with committed detours) → `COMMIT` (last 0.35 m slowly, LiDAR checks the
-    object is seated) → `CAGE` → `VERIFY`.
-  * **Big sphere:** the robot first lines up 0.8 m behind it, facing a point on the bay's centre line that it can reach
-    in a straight line (chosen with the LiDAR to avoid pillars). After caging it drives off straight instead of
-    swinging the sphere round.
-  * **Object against a wall:** the net needs clear floor behind the object, so the robot comes in *along* the wall,
-    and the V pushes the object off it. In a corner it reports that it can't, rather than ramming it.
-  * **Off-centre object:** the camera takes a last look before the net drops. If the object is more than 8 cm
-    off-centre, the robot backs off and re-aims instead.
-* **Deliver:**
-  1. `STAGE`: drive to 1.3 m in front of the opening, in this object's parking lane.
-  2. `ENTER`: drive straight in.
-  3. Before releasing, the LiDAR must show bay walls on **both** sides, or it backs out and lines up again.
-  4. `RELEASE`: the net first moves 8 cm off the object, then lifts.
-  5. `EXIT`: back out.
-  6. `CHECK`: the camera must see the object **inside** the bay; if it rolled out, go back for it.
-  7. `TUCK`.
-* **Parking:** the big sphere goes first, to the back centre; the small objects go to the front corners, so
-  nothing blocks anything else.
-* **Mission (`4`):** all three in turn; an object that can't be found is skipped, and one that is lost is
-  fetched again (at most twice).
-* **Go-to:** home, bay entrance, or any clicked point, with obstacle avoidance and a stall watchdog.
-* **Speed:** empty-handed travel (searching around, go-to) runs at the controller's 0.5 m/s limit. Approaching,
-  lining up, caging and carrying keep their own slower speeds, because those are what keep the sphere in the cage.
+
+**Fetch:** `SEARCH` (turn on the spot) → `ROAM` (look-out points) → `TURN` → `APPROACH` (LiDAR obstacle
+avoidance with committed detours) → `COMMIT` (last 0.35 m, slowly) → `CAGE` → `VERIFY`.
+
+- **Large sphere:** Halo first lines up 0.8 m behind it, facing a point on the bay's centre line she can reach in a
+  straight line. After caging she drives off straight instead of swinging it round.
+- **Object against a wall:** she comes in *along* the wall so the cradle eases the object off it; in a corner she
+  reports that she can't rather than ramming it.
+- **Off-centre object:** the camera takes a last look before the net drops; more than 8 cm off-centre and she
+  backs off to re-aim.
+
+**Deliver:** `STAGE` (1.3 m in front of the opening, in this object's parking lane) → `ENTER` (straight in) →
+walls on **both** sides confirmed by the LiDAR → `RELEASE` (net eases 8 cm off, then lifts) → `EXIT` (back out) →
+`CHECK` (camera confirms the object is inside) → `TUCK`.
+
+**Shuffled layouts (`X`):** the world's own spawner moves the objects to a new random layout and Halo forgets where
+they were, so each delivery after a shuffle starts from nothing but her sensors.
+
+![A shuffled layout: the objects in new random positions](images/halo_shuffled_layout.png)
+
+**Mission (`4`):** all three in turn, large sphere first. An object that can't be found is skipped; one that falls
+out on the way is fetched again (up to twice).
+
+**Parking:** the large sphere goes to the back centre and the small objects to the front corners, so nothing
+blocks anything else.
+
+**Driving with cargo:** with the large sphere caged, turns are capped at 0.25 rad/s and eased in and out, since
+sudden turns are what throw it. Straight-line carrying stays at 0.30 m/s, and empty-handed travel runs at the
+controller's 0.5 m/s limit.
 
 ---
 
-## 6. Safety checks
+## 8. Safety checks
 
-| Check | Where | What it does |
+| Check | Node | Behaviour |
 |---|---|---|
-| Stall / timeout on every cage step | web_cage | net blocked while dropping → lift it (never press down on an object); boom stalled → hold position |
-| Net never dropped on an off-centre object | auto_pilot | re-aims instead |
-| Only positive evidence makes the robot let go | auto_pilot | a check that merely *can't see* the object never releases it; the LiDAR overrules a misjudged camera reading for the big sphere/cylinder |
-| Bay walls on both sides before release | auto_pilot | never releases outside the bay |
-| Turning with cargo | auto_pilot | only turns when the cage's swing is clear; otherwise the other way, back up or creep forward |
-| Stall watchdog | auto_pilot | told to move but not moving for 3 s → wiggle free |
-| Tilt guard | auto_pilot | IMU: leaning > 15° for 0.5 s → stop |
-| Console takes priority | console | any drive key cancels the autopilot; the console stays silent on `/cmd_vel` while the autopilot drives |
-| Velocity timeout | diff_drive_controller | wheels stop if commands stop (0.5 s) |
+| Stall / timeout on every cage step | web_cage | net blocked while dropping → lift it; boom stalled → hold |
+| Blocked wing | web_cage | stopped near closed (the sphere) → keep pushing to centre it; stopped far out (a wall) → hold, so it can't lean on the robot and tip it |
+| Net never dropped off-centre | auto_pilot | re-aims instead |
+| Cargo lost only on agreement | auto_pilot | the cage is opened as "lost" only when the LiDAR **and** the camera both lose the object |
+| Release only inside the bay | auto_pilot | needs bay walls on both sides; otherwise backs out and lines up again |
+| Delivery confirmed | auto_pilot | the large sphere counts as delivered only if seen in the bay; asking for an object again overrides a wrong record |
+| Turning with cargo | auto_pilot | only turns when the cage's swing is clear |
+| Stall watchdog | auto_pilot | told to move but not moving for 3 s → frees itself (only by reversing when carrying) |
+| Tilt guard | auto_pilot | IMU tilt > 15° for 0.5 s → stop |
+| Driver takes priority | console | any drive key cancels the autopilot |
+| Command timeout | diff_drive_controller | wheels stop if commands stop for 0.5 s |
 
 ---
 
-## 7. Using it
+## 9. Using Halo
 
-### Keyboard console (`ros2 run bay_pusher spidey_console`)
+### Keyboard console — `ros2 run bay_pusher spidey_console`
 
 | Keys | Action |
 |---|---|
 | `W A S D` / arrows (hold) | drive; let go to stop. `Q`/`E` curve, `space` stop, `+`/`-` gear |
-| `C` | cage small sphere / cylinder |
-| `B` | cage big sphere (+ side web wings and their tips) |
-| `R` / `T` | release (net off the object, then up) / tuck the boom in |
-| `1` `2` `3` | autopilot: deliver small sphere / big sphere / cylinder |
+| `C` | cage the small sphere or cylinder |
+| `B` | cage the large sphere (with wings and tips) |
+| `R` / `T` | release / tuck the boom in |
+| `1` `2` `3` | autopilot: deliver the small sphere / large sphere / cylinder |
 | `4` | autopilot: deliver all three |
 | `5` / `0` | drive to the bay entrance / back home |
-| `X` | test: shuffle the objects to a random layout (world's spawner) |
-| `Z` | test: restart — objects back to start, cage in, drive home (does not reset SLAM: relaunch for a clean run) |
+| `X` | test: shuffle the objects (the world's spawner) |
+| `Z` | test: restart — objects back, cage in, drive home |
 
-The bottom lines show the drive gear, what is **ACTIVE** right now (the drive key while it is held, the autopilot job, the cage creep, or "stopped"), the robot's real speed from `/odom`, the last key pressed, the cage state with the cargo check, and the autopilot state.
+The status line shows the gear, what is **ACTIVE** (the held drive key, the autopilot job, the caging creep or
+`stopped`), the robot's real speed from `/odom`, the last key pressed, the cage state with the cargo check, and
+the autopilot state.
 
-### RViz clicks
-* **2D Goal Pose:** click on the floor and drag. The robot drives there and faces the arrow.
-* **Publish Point** on an object marker (appears once the camera has seen the object): the robot collects that
-  object and delivers it to the bay.
+### RViz
 
-### By hand with ROS commands
+- **2D Goal Pose:** click and drag on the floor; Halo drives there and faces the arrow.
+- **Publish Point** on an object marker: Halo collects that object and delivers it.
+- Displays: robot model, LiDAR, SLAM map, camera with detection boxes, detected and remembered objects
+  (including the one in the cage).
+
+### From the command line
+
 ```bash
 ros2 topic pub --once /web_cage/command std_msgs/msg/String "{data: cage_large}"
 ros2 topic pub --once /autopilot/command std_msgs/msg/String "{data: deliver_all}"
@@ -316,108 +364,151 @@ ros2 topic echo /autopilot/state
 
 ---
 
-## 8. Testing and tools
+## 10. Testing and tools
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 107 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 108 tests, no ROS or Gazebo needed
 ```
 
-* `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
-  console keys.
-* `test_vision.py`: detection on synthetic camera images.
-* `test_autopilot.py`: the behaviours in a simulated copy of the arena. It uses the real pillar, wall and bay
-  positions, a fake camera and LiDAR, and simple contact physics (the V pushes objects, the robot body shoves
-  loose ones aside). It checks:
-  * all three objects reach the bay in any order, without hitting anything;
-  * lost objects are fetched again;
-  * objects against walls and in corners are handled;
-  * the bay is found even when the map is 30 cm off;
-  * the robot never releases outside the bay.
-* Random layouts with the world's own placement rules: all three objects delivered in 26 of 30 layouts in the
-  simulated arena.
-
-Tools:
-```bash
-xacro urdf/webslinger.urdf.xacro > /tmp/webslinger.urdf    # (from the package folder, after building)
-python3 tools/check_footprint.py /tmp/webslinger.urdf --draw images/footprint.png
-python3 tools/check_stability.py /tmp/webslinger.urdf
-```
-* `check_footprint.py`: forward kinematics on the URDF. Checks the robot fits the 0.5 m pad when stowed, and that
-  the net and wings sit round each object without touching it. Draws the top and side views.
-* `check_stability.py`: centre of mass vs the support polygon; prints the tipping margin.
+- `test_cage.py`: cage geometry and clearances, cage step order (pull-in, stalls, walls, release), wings and tips,
+  blocked wings, console keys.
+- `test_vision.py`: detection on synthetic camera images, including the light camera.
+- `test_autopilot.py`: every behaviour in a simulated copy of the arena, with the real wall, pillar and bay
+  positions, a fake camera, a LiDAR with occlusion, rolling spheres and contact pushing. Covers random layouts,
+  cargo loss, false alarms, refused releases, interrupted deliveries and the bay estimate.
+- `tools/check_footprint.py <urdf>`: folded footprint and every cage clearance, with a top-view drawing.
+- `tools/check_stability.py <urdf>`: centre of mass against the support polygon.
 
 ---
 
-## 9. Coursework rules: how they are met
+## 11. Simulation speed
 
-| Rule | How |
-|---|---|
-| Fits 0.5 × 0.5 m at spawn | all joints spawn at 0 (stowed): 0.429 × 0.478 m, checked by `check_footprint.py` |
-| Objects moved only by physical contact | the cage only touches and encloses; no attach, teleport or set-pose plugins, services or joints |
-| No Gazebo ground-truth item topics | objects only from the robot's camera; the bay from the static map + camera strip + LiDAR walls. The `X`/`Z` test keys use the world's own spawner, like moving the objects by hand; the robot still has to find them |
-| Responds to ROS messages | `/cmd_vel`, `/web_cage/command`, `/autopilot/command`, RViz goals |
-| Works with more than one object | pull-in cage computed per object; wings for the big sphere; parking lanes |
-| Teleop tools + sensor visualisation | `spidey_console`; RViz with LiDAR, camera detections, markers and SLAM map |
-| Autonomy | finds objects and the bay, fetches and delivers autonomously |
+On the development laptop Gazebo ran at **20–40 % real-time factor**. Diagnosis:
 
----
+- `glxinfo -B` reported **`llvmpipe`**: under WSL2 the graphics were drawn by the CPU, not the GPU.
+- `htop` showed all 12 cores busy, with the Gazebo window and RViz each running a dozen software-rendering
+  threads, while Gazebo's physics used about half a core.
 
-## 10. Known limitations
-
-* **Gazebo speed under WSL:** the simulation runs at roughly 15–25 % of real time (software rendering of the
-  camera and LiDAR), so runs take a while.
-* **Physics:** a ball on flat floor has almost no rolling resistance in Gazebo, so the smallest nudge sends it
-  rolling. Very occasionally the big sphere still escapes the cage.
-* **No global path planner:** the robot heads for its goal and dodges obstacles. If the big sphere is picked up
-  hemmed in by pillars, it can struggle to carry it out (3 of the 30 random layouts).
-* **Localisation after long sessions:** lots of bumping into a big sphere right beside the robot can make SLAM
-  lose track of where the robot is. The bay is then missed: the robot refuses to release and says so. Relaunch
-  between runs (`Z` drives home but does not reset SLAM).
-* **Objects jammed in a corner** can't be caged in place (the net needs floor behind them); the robot reports it.
-* **Small sphere cargo check:** the camera can't see the small sphere behind the cradle, so the robot can't tell
-  while carrying it whether it is still there. It is checked after delivery instead.
-
-Next steps would be an A\* planner on the SLAM map, and tuning the contact parameters of the cage.
+So the limit was rendering on the CPU, not the robot's physics (all collision shapes are simple boxes, cylinders
+and spheres) or the code. Physics runs at a fixed 1 ms step whatever the real-time factor, so results are the
+same; runs just take longer. Minimising the Gazebo window, `headless:=true` and closing other programs help; on a
+machine with working GPU acceleration the same code runs much faster.
 
 ---
 
-## 11. Design history
+## 12. Known limitations
 
-The design went through several versions, each driven by a failure seen in Gazebo (`docs/step_by_step.md` has
-the details and the build/run steps for each stage).
+- **Shuffling mid-run (`X`):** SLAM keeps the large sphere and cylinder on its map at their old positions, so the
+  pose and bay estimate can drift after a shuffle. Halo then refuses to release outside the bay. A fresh launch
+  (`layout:=random` for a new layout) is the reliable way to test other layouts.
+- **Boxed-in layouts:** some random layouts trap the large sphere between pillars; a global path planner would be
+  needed for those.
+- **`camera_lite:=true`:** faster, but its coarser estimates can make the net land on the large sphere, so the
+  normal camera is used for all runs.
+- **LiDAR cargo dropouts:** the LiDAR occasionally loses a caged sphere while turning; the camera now covers this
+  (`OK (camera)`), but the cause isn't fully understood.
+- **Large sphere escapes ("phasing"):** in Gazebo the large sphere could appear to pass straight through the cage.
+  Frame-by-frame study of recordings found real causes behind it rather than true tunnelling: the sphere pushing a
+  weak wing open while the robot turned on the spot (wings strengthened from 4 to 8 N·m, tips from 2 to 6 N·m),
+  the robot opening its own cage after a LiDAR false alarm (now needs the camera to agree), and a wing stopping
+  short against an off-centre sphere (now keeps pushing). Thicker and taller collision plates were added as well.
+  Escapes are now rare, but can still happen, usually during sharp turns.
+- **Simulation speed under WSL2:** Gazebo ran at only 20–40 % real-time factor and rarely higher, however the
+  settings were tuned. WSL2 drew all graphics on the CPU (`llvmpipe`), and the full system runs many processes at
+  once: Gazebo's physics server and its 3D window, RViz, SLAM Toolbox, the ros_gz bridge, the controllers and
+  five Python nodes. `htop` showed all 12 cores at 65–70 % with a load average of 14–18, more work than the
+  cores could keep up with. Closing RViz, minimising Gazebo or a lighter camera only helped a little; a machine
+  with GPU acceleration in WSL, or native Ubuntu, would be needed for real-time speed (see §11).
+- **Decorative web line:** the thin rod on top of the net and the sleeve under the boom tip are decoration. When the
+  net is fully lowered a gap shows between them; the net itself hangs from a sliding joint, so this has no effect.
 
-| Version | Design | What went wrong / what changed |
+---
+
+## 13. Development history
+
+| Stage | What changed | Why |
 |---|---|---|
-| v1 | tall robot, flat drop gate | big sphere escaped round the flat gate; robot tipped when the gate pressed on objects |
-| v2 Lite | low boom, big sphere pushed in the V | pushing loses the sphere on turns |
-| v3 | tall boom + V-shaped web net | caged all three; bay sometimes missed |
-| v4 | SLAM pose, cargo check, look-out search, home/bay commands | still tipped once; bay still sometimes missed |
-| v5 | pull-in cage, LiDAR bay detection, tilt guard | net could no longer land on an object |
-| v6 | delivery check, along-the-wall approach | objects that rolled out of the bay are fetched again |
-| v7 | corner-freeze fix, stall watchdog, safe cargo check, RViz clicks | robot no longer drops objects on false alarms |
-| v8 | side web wings, wider casters, big sphere picked up facing the bay, net eased off before release, test keys | big sphere held at the sides; tip-over margin 6.6 → 12.5 cm |
-| v11 | back to the v8 "successful retaining" code, plus real speed + last key on the console, faster travel | robot reaches 0.5 m/s when empty-handed |
-| v11b | hinged wing tips that wrap round the front of the big sphere | sphere ringed all the way round: no side gap to roll out of |
-| v11c | LiDAR may only turn the bay estimate ~3.4° from the map | later objects go to the real bay after the big sphere is parked |
-| v11d | reverse-only stall rescue while carrying; optional lighter camera (`camera_lite:=true`) | no shaking the sphere loose on a pillar; faster simulation |
-| v11e | delivery recorded as soon as it is confirmed in the bay; `headless:=true`; console shows the ACTIVE key / job | a new command during the tidy-up no longer sends it back for a delivered object |
-| v11f | big sphere only counted as delivered if seen in the bay; asking for an object again overrides "already in the bay"; seen outside → forgotten | a sphere that fell out unseen can be delivered again |
-| v11g | collision plates 3 cm thick (net, cradle, wings, wing tips), thickened away from the object | Gazebo can't push the sphere out through a plate ("phasing"): it would have to sink in 15 mm instead of 6 mm |
-| v11h | RViz "Detected objects" shows a caged object in the cage | you can see what the robot is holding |
-| v11i | `X` shuffle / `Z` restart also restart the SLAM map (`/slam_toolbox/reset`) | (undone in v11n: the reset could re-centre the map on the robot and move the bay estimate) |
-| v11j | wing and wing-tip collision reaches 0.50 m (still looks 0.18–0.34 m) | the big sphere can't ride up over the plates' top edge |
-| v11n | SLAM map reset on `X` / `Z` switched off again | after a shuffle the bay estimate stays where the bay is |
-| v11o | with the big sphere caged, turning is capped at 0.25 rad/s and eased in/out (0.6 rad/s²); straight speed unchanged | turns no longer throw the big sphere out; everything else stays fast |
-| v11p | caged object only counts as lost when the LiDAR **and** the camera lose it ("OK (camera)" otherwise) | a LiDAR false alarm no longer makes the robot open the cage and drop the big sphere |
-| v11q | wings 4 → 8 N·m, wing tips 2 → 6 N·m; a blocked wing holds where it stopped | turning on the spot drags the sphere sideways and it pushed a wing open; now the ring holds, and a wing can't lean on a wall hard enough to tip the robot |
+| Early designs | tall robot with a flat gate, then a lighter "Lite" design | the sphere escaped round a flat gate; the tall robot tipped |
+| SLAM and autopilot | SLAM pose, camera detection, cargo check, look-out search, home/bay commands | autonomy |
+| Pull-in cage | net drops beyond the object and pulls it in | the net used to land on objects |
+| Side wings | wings close round the large sphere | it rolled out of the sides |
+| Line-up and parking | approach from behind the sphere, parking lanes in the bay | fewer corrections, nothing blocking |
+| Console tools | shuffle/restart keys, real speed, active-key display | testing and monitoring |
+| Wing tips | ring round the front of the sphere | a 60° gap was left on each side |
+| Collision robustness | 3 cm collision plates, 0.50 m collision height | the sphere could pop through or over thin plates |
+| Delivery records | recorded once confirmed; large sphere only if seen; re-requests allowed | wrong "already delivered" states |
+| Gentle carrying | turns capped and eased with the large sphere | sudden turns threw it |
+| Cargo check | lost only when LiDAR **and** camera agree | a LiDAR false alarm made the robot open the cage |
+| Stronger wings | 8 N·m wings, 6 N·m tips; blocked wings tell sphere from wall | the sphere pushed a wing open while turning |
 
-Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
+The full step-by-step record is in `docs/step_by_step.md`.
 
 ---
 
-## 12. Use of AI tools
+## 14. Git repository and workflow
 
-_Write this section yourself, honestly, following the module's / university's policy, e.g. which tools you used,
-for what (design ideas, code, debugging, documentation), and what you did yourself (testing in Gazebo, design
-decisions, …)._
+**Repository:** <https://github.com/aksran31/PDE4430-Pushbot-for-Mobile-Robotics>
+
+- **One commit per logical change.** Each file or feature is committed separately with a message saying what
+  changed and why (for example, the URDF change, the controller change and its tests are separate commits), so
+  the history reads as the project's development log.
+- **Tagged milestones.** Working versions are tagged (`v6`, `v7`) so any of them can be checked out and run again.
+- **Recovering a working version.** When a change made things worse, the last good commit was restored and the
+  useful fixes re-applied on top of it (for example, returning to commit `e28eb97` and re-adding the software
+  fixes made after it).
+- **Tests with each version.** The test suite (`python3 -m pytest test -q`) was run when installing each new
+  version, so broken changes were caught before testing them in Gazebo.
+
+```bash
+git log --oneline            # the development history
+git tag                      # tagged milestones
+git checkout v7              # run an earlier version
+```
+
+---
+
+## 15. Use of AI tools
+
+This project was developed with substantial help from **Claude** (Anthropic), an AI assistant, used throughout
+in an iterative loop.
+
+**What Claude did**
+
+- Proposed the caging design (pull-in net, wings, wing tips) and wrote most of the code: the URDF, the ROS nodes,
+  the autopilot state machines, the vision pipeline, the console and the test suite.
+- Diagnosed problems from my screenshots, logs and screen recordings of Gazebo runs, for example finding that the
+  robot was opening its own cage after a LiDAR false alarm, and that the sphere could push a wing open while the
+  robot turned.
+- Wrote and checked the supporting tools (footprint and stability checks) and drafted this README.
+
+**What I did**
+
+- Set the requirements and design direction, chose between the options proposed, and decided which changes to
+  keep or roll back (for example, returning to commit `e28eb97` when later changes made the large sphere less
+  reliable).
+- Ran and tested every version in Gazebo, recorded the runs and reported what went wrong, which drove each fix.
+- Diagnosed the simulation-speed problem on my machine with `glxinfo` and `htop`.
+- Managed the repository: reviewing changes, committing them as separate logical parts and tagging milestones.
+
+**How the results were checked**
+
+Every change was tested in the Gazebo simulation, and the code is covered by 108 automated tests that run
+without ROS. I have reviewed the code and can explain how each part works.
+
+<!-- Edit this section so it matches exactly what you did and your university's AI-use policy. -->
+
+---
+
+## 16. References
+
+- **PDE4430 Pushbot course repository** — <https://github.com/sameerkishore/pde4430-pushbot>. The Gazebo-block
+  course material for PDE4430 (ROS 2 Jazzy, Gazebo Harmonic): a differential-drive robot description, the
+  Gazebo bridge setup and SLAM configuration. Referred to while setting up the robot description, the Gazebo
+  bridge and SLAM.
+- **Assessment world** — <https://github.com/sameerkishore/ros2_assessment_world>. Provides the `assessment_bay`
+  package: the arena, loading bay, obstacles, the three objects and their spawner. Halo launches into this world
+  unchanged; its object spawner is what the `X` shuffle and `Z` restart keys call. Its ground-truth
+  `bay_checker` is not used by Halo.
+- ROS 2 Jazzy, Gazebo Harmonic, ros2_control, ros_gz_bridge, slam_toolbox and RViz documentation.
+
