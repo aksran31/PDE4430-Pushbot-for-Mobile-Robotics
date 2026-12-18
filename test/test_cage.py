@@ -393,17 +393,3 @@ def test_x_key_asks_for_a_shuffle_and_stops_the_robot():
     k = DriveKeys()
     k.press('w', 0.0)
     assert k.press('x', 0.1) == 'tool:shuffle' and k.twist(0.1) == (0.0, 0.0)
-
-
-def test_console_knows_when_a_drive_key_is_held():
-    from bay_pusher.console_keys import DriveKeys
-    k = DriveKeys(hold_timeout=0.6)
-    assert not k.holding(0.0)
-    k.press('w', 1.0)
-    assert k.holding(1.3)                  # key repeat keeps it held
-    assert not k.holding(1.7)              # let go: no repeat for longer than hold_timeout
-    k.press('w', 2.0)
-    k.press(' ', 2.1)
-    assert not k.holding(2.2)              # space stops at once
-    k.press('+', 3.0)
-    assert not k.holding(3.1)              # a gear change is not driving

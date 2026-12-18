@@ -57,8 +57,6 @@ Useful launch options:
 | `rviz:=false` | `true` | no RViz window |
 | `render_engine:=ogre2` | `ogre` | nicer rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
 | `spawn_objects:=false` | `true` | empty arena (e.g. for a clean SLAM map) |
-| `headless:=true` | `false` | Gazebo without its own window (watch in RViz): the biggest speed-up under WSL |
-| `camera_lite:=true` | `false` | 320×240 camera at 5 Hz instead of 640×480 at 10 Hz: less rendering, higher real-time factor |
 
 ---
 
@@ -86,10 +84,6 @@ by physical contact only.
 * **Side "web wings"** (big sphere only): two flat flaps hinged at the cradle lips swing forward round the
   sphere's sides. Its widest point is half-way between the cradle and the net, where nothing else touches it.
   With the wings closed every gap is ~0.24 m or less, much smaller than the 0.6 m sphere.
-* **Thick collision plates** (v11g): the net, cradle, wings and wing tips LOOK 1.2 cm thin but collide as 3 cm
-  plates. Gazebo pushes an object out through the far side of a plate once it sinks in more than half the
-  plate's thickness (6 mm for 1.2 cm). Each plate is thickened on the side away from the object, so the gaps
-  round it are unchanged; `tools/check_footprint.py` measures them.
 * **Wing tips** (v11b): a 0.20 m flap hinged at the end of each wing. The wing alone touches the sphere behind
   its widest point and the net only holds the front, which left about 60° open on each side, and the sphere
   rolled out there when the robot turned. The tips swing open first, then the wings close and the tips wrap
@@ -119,7 +113,7 @@ friction), `urdf/inertial_macros.xacro`.
 | Camera | 640×480, 80° FOV, 10 Hz, at x −0.13 m, z 0.52 m, pitched 0.40 rad down |
 | IMU | on the chassis (tilt guard) |
 
-**Footprint:** with every joint at 0 the robot measures 0.429 × 0.478 m and fits the 0.5 m start pad
+**Footprint:** with every joint at 0 the robot measures 0.429 × 0.464 m and fits the 0.5 m start pad
 (`tools/check_footprint.py`).
 
 **Stability:** `tools/check_stability.py` computes the centre of mass from the URDF and compares it with the
@@ -300,7 +294,7 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | `X` | test: shuffle the objects to a random layout (world's spawner) |
 | `Z` | test: restart — objects back to start, cage in, drive home (does not reset SLAM: relaunch for a clean run) |
 
-The bottom lines show the drive gear, what is **ACTIVE** right now (the drive key while it is held, the autopilot job, the cage creep, or "stopped"), the robot's real speed from `/odom`, the last key pressed, the cage state with the cargo check, and the autopilot state.
+The bottom lines show the drive gear, the last key pressed and what it does, the robot's real speed from `/odom`, the cage state with the cargo check, and the autopilot state.
 
 ### RViz clicks
 * **2D Goal Pose:** click on the floor and drag. The robot drives there and faces the arrow.
@@ -320,7 +314,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 101 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 92 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -353,7 +347,7 @@ python3 tools/check_stability.py /tmp/webslinger.urdf
 
 | Rule | How |
 |---|---|
-| Fits 0.5 × 0.5 m at spawn | all joints spawn at 0 (stowed): 0.429 × 0.478 m, checked by `check_footprint.py` |
+| Fits 0.5 × 0.5 m at spawn | all joints spawn at 0 (stowed): 0.429 × 0.464 m, checked by `check_footprint.py` |
 | Objects moved only by physical contact | the cage only touches and encloses; no attach, teleport or set-pose plugins, services or joints |
 | No Gazebo ground-truth item topics | objects only from the robot's camera; the bay from the static map + camera strip + LiDAR walls. The `X`/`Z` test keys use the world's own spawner, like moving the objects by hand; the robot still has to find them |
 | Responds to ROS messages | `/cmd_vel`, `/web_cage/command`, `/autopilot/command`, RViz goals |
@@ -400,10 +394,6 @@ the details and the build/run steps for each stage).
 | v11 | back to the v8 "successful retaining" code, plus real speed + last key on the console, faster travel | robot reaches 0.5 m/s when empty-handed |
 | v11b | hinged wing tips that wrap round the front of the big sphere | sphere ringed all the way round: no side gap to roll out of |
 | v11c | LiDAR may only turn the bay estimate ~3.4° from the map | later objects go to the real bay after the big sphere is parked |
-| v11d | reverse-only stall rescue while carrying; optional lighter camera (`camera_lite:=true`) | no shaking the sphere loose on a pillar; faster simulation |
-| v11e | delivery recorded as soon as it is confirmed in the bay; `headless:=true`; console shows the ACTIVE key / job | a new command during the tidy-up no longer sends it back for a delivered object |
-| v11f | big sphere only counted as delivered if seen in the bay; asking for an object again overrides "already in the bay"; seen outside → forgotten | a sphere that fell out unseen can be delivered again |
-| v11g | collision plates 3 cm thick (net, cradle, wings, wing tips), thickened away from the object | Gazebo can't push the sphere out through a plate ("phasing"): it would have to sink in 15 mm instead of 6 mm |
 
 Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
 

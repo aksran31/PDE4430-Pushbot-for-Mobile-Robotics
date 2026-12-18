@@ -34,13 +34,6 @@
   Units: metres, kilograms, radians.
 -->
 <robot name="webslinger" xmlns:xacro="http://www.ros.org/wiki/xacro">
-  <!-- camera_lite:=true  320x240 at 5 Hz instead of 640x480 at 10 Hz: less rendering, faster simulation -->
-  <xacro:arg name="camera_lite" default="false"/>
-  <!-- v11g: COLLISION plates are 3 cm thick (they still LOOK 1.2 cm).  Gazebo pushes an object out through
-       the far side of a plate once it sinks in more than half the plate's thickness: 6 mm for a 1.2 cm plate,
-       which a 1 kg ball pressed into the cage could reach ("phasing").  Each plate is thickened on the side
-       AWAY from the object, so every gap round the object is unchanged (check_footprint.py checks them). -->
-  <xacro:property name="col_t" value="0.03"/>
 
   <xacro:include filename="$(find bay_pusher)/urdf/inertial_macros.xacro"/>
 
@@ -200,8 +193,8 @@
       <material name="suit_black"/>
     </visual>
     <collision>
-      <origin xyz="${(cr_ax+cr_lx)/2 + sign*(col_t-cr_t)/2*(-sin(sign*cr_yaw))} ${sign*cr_ly/2 + sign*(col_t-cr_t)/2*cos(sign*cr_yaw)} ${(cr_z0+cr_z1)/2 - wheel_r}" rpy="0 0 ${sign*cr_yaw}"/>
-      <geometry><box size="${cr_len} ${col_t} ${cr_h}"/></geometry>
+      <origin xyz="${(cr_ax+cr_lx)/2} ${sign*cr_ly/2} ${(cr_z0+cr_z1)/2 - wheel_r}" rpy="0 0 ${sign*cr_yaw}"/>
+      <geometry><box size="${cr_len} ${cr_t} ${cr_h}"/></geometry>
     </collision>
     <!-- white web strands across the plate and on its top edge (visual only) -->
     <xacro:strand sign="${sign}" z="0.12"/>
@@ -295,8 +288,8 @@
         <material name="web_white"/>
       </visual>
       <collision>
-        <origin xyz="${-wing_len/2} ${-sign*(col_t-wing_t)/2} 0"/>
-        <geometry><box size="${wing_len} ${col_t} ${wing_z1 - wing_z0}"/></geometry>
+        <origin xyz="${-wing_len/2} 0 0"/>
+        <geometry><box size="${wing_len} ${wing_t} ${wing_z1 - wing_z0}"/></geometry>
       </collision>
       <xacro:inertial_box mass="0.1" x="${wing_len}" y="${wing_t}" z="${wing_z1 - wing_z0}">
         <origin xyz="${-wing_len/2} 0 0"/>
@@ -328,8 +321,8 @@
         <material name="web_white"/>
       </visual>
       <collision>
-        <origin xyz="${tip_len/2} ${sign*(col_t-wing_t)/2} 0"/>
-        <geometry><box size="${tip_len} ${col_t} ${wing_z1 - wing_z0}"/></geometry>
+        <origin xyz="${tip_len/2} 0 0"/>
+        <geometry><box size="${tip_len} ${wing_t} ${wing_z1 - wing_z0}"/></geometry>
       </collision>
       <xacro:inertial_box mass="0.06" x="${tip_len}" y="${wing_t}" z="${wing_z1 - wing_z0}">
         <origin xyz="${tip_len/2} 0 0"/>
@@ -456,8 +449,8 @@
       <material name="web_white"/>
     </visual>
     <collision>
-      <origin xyz="${-net_sweep/2 - sign*(col_t-gate_t)/2*(-sin(sign*arm_yaw))} ${sign*(net_half + net_tip_y)/2 - sign*(col_t-gate_t)/2*cos(sign*arm_yaw)} 0" rpy="0 0 ${sign*arm_yaw}"/>
-      <geometry><box size="${arm_len} ${col_t} ${gate_h}"/></geometry>
+      <origin xyz="${-net_sweep/2} ${sign*(net_half + net_tip_y)/2} 0" rpy="0 0 ${sign*arm_yaw}"/>
+      <geometry><box size="${arm_len} ${gate_t} ${gate_h}"/></geometry>
     </collision>
   </xacro:macro>
 
@@ -480,8 +473,7 @@
       <material name="web_white"/>
     </visual>
     <collision>
-      <origin xyz="${(col_t-gate_t)/2} 0 0"/>
-      <geometry><box size="${col_t} ${2*net_half} ${gate_h}"/></geometry>
+      <geometry><box size="${gate_t} ${2*net_half} ${gate_h}"/></geometry>
     </collision>
     <xacro:net_arm sign="1"/>
     <xacro:net_arm sign="-1"/>

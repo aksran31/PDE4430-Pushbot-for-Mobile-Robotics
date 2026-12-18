@@ -191,9 +191,6 @@ class AutoPilot(Node):
         rel = (msg.point.x, msg.point.y)
         if name != self.carried():
             self.known[name] = to_map(pose, rel)
-            if self.bay.outside_after_all(name, self.known[name]):
-                self.get_logger().warn(f'the {name.replace("_", " ")} is outside the bay after all: '
-                                       'it can be delivered again')
         if self.job is None:
             return
         if isinstance(self.job, Mission):
@@ -279,22 +276,15 @@ class AutoPilot(Node):
             self.job = GoPlace('clicked point', p, None)
             self.get_logger().info(f'clicked the floor: going to ({p[0]:.2f}, {p[1]:.2f})')
             return
-        self.forget_delivery(name)            # clicked it: the driver can see it is not in the bay
+        if name in self.bay.contents:
+            self.publish_state(f'REFUSED | the {name.replace("_", " ")} is already in the bay')
+            return
         problem = self.bay.parking_problem(name)
         if problem:
             self.publish_state(f'REFUSED | {problem}')
             return
         self.job = Mission([name], self.bay, lookouts=self.lookouts, hint=self.known[name])
         self.get_logger().info(f'clicked the {name.replace("_", " ")}: delivering it')
-
-    def forget_delivery(self, name):
-        """The driver asked for ``name`` by key or click: if it was recorded as delivered, that was wrong
-        (e.g. it fell out unseen) - forget it, so the request is not refused with "already in the bay".
-        It is still never fetched from INSIDE the bay (those sightings are ignored)."""
-        if name in self.bay.contents:
-            self.bay.contents.remove(name)
-            self.get_logger().info(f'the {name.replace("_", " ")} was recorded as in the bay: asked for it '
-                                   'again, so trying again')
 
     def publish_known(self):
         """Markers where each object was last seen - something to click on in RViz."""
@@ -340,7 +330,6 @@ class AutoPilot(Node):
             todo = [n for n in TARGETS.values() if n not in self.bay.contents]
             self.job = Mission(todo, self.bay, lookouts=self.lookouts)
         elif verb == 'deliver' and what in TARGETS:
-            self.forget_delivery(TARGETS[what])  # asked for it by name: the driver knows it is not in the bay
             problem = self.bay.parking_problem(TARGETS[what])
             if problem:
                 self.publish_state(f'REFUSED | {problem}')
