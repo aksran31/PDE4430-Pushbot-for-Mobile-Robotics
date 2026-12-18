@@ -320,7 +320,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 104 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 107 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -409,6 +409,8 @@ the details and the build/run steps for each stage).
 | v11j | wing and wing-tip collision reaches 0.50 m (still looks 0.18–0.34 m) | the big sphere can't ride up over the plates' top edge |
 | v11n | SLAM map reset on `X` / `Z` switched off again | after a shuffle the bay estimate stays where the bay is |
 | v11o | with the big sphere caged, turning is capped at 0.25 rad/s and eased in/out (0.6 rad/s²); straight speed unchanged | turns no longer throw the big sphere out; everything else stays fast |
+| v11p | caged object only counts as lost when the LiDAR **and** the camera lose it ("OK (camera)" otherwise) | a LiDAR false alarm no longer makes the robot open the cage and drop the big sphere |
+| v11q | wings 4 → 8 N·m, wing tips 2 → 6 N·m; a blocked wing holds where it stopped | turning on the spot drags the sphere sideways and it pushed a wing open; now the ring holds, and a wing can't lean on a wall hard enough to tip the robot |
 
 Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
 

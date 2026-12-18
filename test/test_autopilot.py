@@ -680,3 +680,24 @@ def test_carrying_the_big_sphere_turns_gently_but_drives_at_full_speed():
     assert lin == pytest.approx(0.30, abs=0.01)                          # straight: full carrying speed
     small = GoTo((0.0, 3.0), carry_x=SEAT_X['small_sphere'], max_turn=0.9)
     assert max(abs(small.step((0.0, 0.0, 0.0), k * 0.1)[1]) for k in range(5)) > 0.5   # others unchanged
+
+
+def test_caged_big_sphere_only_counts_as_lost_when_lidar_and_camera_both_lose_it():
+    """Video: LiDAR said NOT SEEN with the sphere in the closed ring -> the robot opened the cage itself."""
+    from bay_pusher.autopilot import cargo_status
+    assert cargo_status('large_sphere', [], camera_sees=['large_sphere']) == 'OK (camera)'
+    assert cargo_status('large_sphere', [], camera_sees=[]) == 'NOT SEEN'
+    assert cargo_status('cylinder', [], camera_sees=['cylinder']) == 'OK (camera)'
+    assert cargo_status('small_sphere', [], camera_sees=['small_sphere']) == 'OK'
+
+
+def test_lidar_dropout_with_the_camera_still_seeing_it_does_not_drop_the_big_sphere():
+    arena = Arena(objects={'large_sphere': (1.747, 0.3)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    bay = Bay.from_world(**BAY)
+    ctl = DeliverController('large_sphere', bay)
+    for k in range(80):                                  # 8 s of "LiDAR lost it, camera sees it"
+        ctl.step(tuple(arena.pose), k * 0.1, cage_state=arena.cage_state, points=[],
+                 cargo='OK' if k < 5 else 'OK (camera)')
+    assert ctl.state != FAILED and not ctl.lost

@@ -31,7 +31,7 @@ Topics
   publishes   /cmd_vel                  geometry_msgs/TwistStamped ONLY while a behaviour is running
               /web_cage/command         std_msgs/String            cage_small / cage_large / release / stow
               /autopilot/state          std_msgs/String            "RUNNING deliver large_sphere: STAGE | ..."
-              /webslinger/cargo         std_msgs/String            "OK large_sphere" / "NOT SEEN large_sphere" / "EMPTY"
+              /webslinger/cargo         std_msgs/String            "OK large_sphere" / "OK (camera) large_sphere" / "NOT SEEN ..." / "EMPTY"
                                                                    (information only - never makes it let go)
               /autopilot/known_objects  visualization_msgs/MarkerArray  where each object was last seen (click it)
 
@@ -64,7 +64,8 @@ except ImportError:                     # slam_toolbox not installed: shuffles j
     SlamReset = None
 
 from bay_pusher.autopilot import (DONE, FAILED, TILT_LIMIT, Bay, FetchController, GoPlace, Mission,
-                                  cargo_present, pick_clicked_object, tilt_angle, to_map, world_to_map)
+                                  cargo_present, cargo_status, pick_clicked_object, tilt_angle, to_map,
+                                  world_to_map)
 
 TARGETS = {'small': 'small_sphere', 'large': 'large_sphere', 'cylinder': 'cylinder'}
 MARKER = {'large_sphere': (Marker.SPHERE, 0.6, 0.6, (0.1, 0.3, 1.0)),
@@ -234,7 +235,7 @@ class AutoPilot(Node):
         if what is None:
             self.cargo = 'EMPTY'
         elif self.cage_state.startswith('CAGED') or isinstance(self.job, Mission):
-            self.cargo = 'OK' if cargo_present(what, self.points, self.cam_cargo) else 'NOT SEEN'
+            self.cargo = cargo_status(what, self.points, self.cam_cargo)   # lost = LiDAR AND camera lost it
         text = self.cargo if what is None else f'{self.cargo} {what}'
         if text != self.last_cargo:
             self.cargo_pub.publish(String(data=text))

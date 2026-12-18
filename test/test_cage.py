@@ -407,3 +407,11 @@ def test_console_knows_when_a_drive_key_is_held():
     assert not k.holding(2.2)              # space stops at once
     k.press('+', 3.0)
     assert not k.holding(3.1)              # a gear change is not driving
+
+
+def test_a_blocked_wing_holds_where_it_got_to_instead_of_pushing_on():
+    """v11q: the wings are stronger now - one pressing on a wall must not lean on the robot for ever."""
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings(stop_at=1.2)
+    states, _ = run_web(cage, joints, wings, 'cage_large')
+    assert states[-1].startswith('CAGED_LARGE') and 'blocked' in states[-1]
+    assert cage.wing_target[:2] == pytest.approx(wings.pos[:2], abs=0.02)      # target = where it stopped

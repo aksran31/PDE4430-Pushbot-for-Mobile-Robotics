@@ -223,6 +223,10 @@ class WebCage:
             elif reached or now - t0 > self.wing_timeout:
                 self._wing_move = None
                 self.wing_note = (self.wing_note or '') if reached else ' (a side wing was blocked)'
+                if not reached:
+                    # v11q: hold where it got to instead of pushing on forever: with the stronger wings a
+                    # wing pressing on a wall could otherwise lean on the robot hard enough to tip it
+                    self.wing_target = tuple(wing_pos)
                 if self._pending:
                     self.seq.request(self._pending, pos, now)
                     self._pending = None

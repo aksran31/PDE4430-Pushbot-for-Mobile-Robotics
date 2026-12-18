@@ -930,4 +930,14 @@ On GitHub they appear under **Tags** (next to the branch menu).
   the robot turned with it. Only turning is limited now: with the big sphere caged, at most 0.25 rad/s and
   never a faster change of turn rate than 0.6 rad/s² (no sudden start or stop of a turn). Straight-line
   carrying speed (0.30 m/s) and all empty-handed driving are as fast as before.
+* **v11p: the robot dropped the sphere itself.** Video, frame by frame: the big sphere sat in the closed ring
+  while the robot turned, but the LiDAR cargo check said NOT SEEN; after 2 s the robot decided it had fallen
+  out, opened the cage ("RESET | resetting the cage") and the sphere rolled away - which looked like phasing.
+  The camera saw it in the cage the whole time. Now the cargo only counts as lost when the LiDAR and the
+  camera both lose it; LiDAR-only is reported as "OK (camera)".
+* **v11q: a wing pushed open.** Video: carrying the big sphere, the robot turned on the spot; the sphere,
+  held so it can't roll, is dragged sideways over the floor (up to ~10 N of friction) and pushed the right
+  wing and tip open - the cage still said "side wings closed". Where the tip holds it, the 4 N m wing gave
+  only ~9 N and the 2 N m tip ~10 N. Now 8 N m and 6 N m (~18 N and ~30 N there). The robot is light (6.6 kg,
+  ~25 N at 0.3 m tips it), so a wing that is blocked (a wall) now holds where it stopped instead of pushing on.
 

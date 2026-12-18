@@ -108,6 +108,20 @@ def cargo_present(target, points, camera_sees=()):
     return target in camera_sees
 
 
+def cargo_status(target, points, camera_sees=()):
+    """"OK", "OK (camera)" or "NOT SEEN" - what the robot reports, and what decides "it fell out".
+
+    v11p: "OK (camera)" = the LiDAR has lost the big sphere / cylinder but the camera still sees it in the
+    cage.  Video: the LiDAR reported NOT SEEN for 2 s while the big sphere sat in the closed ring, the robot
+    decided it had fallen out, opened the cage itself and the sphere rolled away.  Now it only counts as lost
+    when the LiDAR AND the camera both lose it."""
+    if cargo_present(target, points, camera_sees):
+        return 'OK'
+    if target in LIDAR_SEES and target in camera_sees:
+        return 'OK (camera)'
+    return 'NOT SEEN'
+
+
 # ===================================================================== clicks in RViz
 def pick_clicked_object(click, known, max_dist=0.5):
     """Which remembered object did the user click on?  ``known`` = {name: (x, y)} (same frame as ``click``).

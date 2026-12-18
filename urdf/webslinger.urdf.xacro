@@ -312,7 +312,7 @@
       <origin xyz="${wing_hx} ${sign*wing_hy} ${(wing_z0 + wing_z1)/2 - wheel_r}"/>
       <axis xyz="0 0 1"/>
       <!-- left swings forward by turning clockwise (negative), right mirrors it -->
-      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="4" velocity="1.5"/>  <!-- holds the sphere; ~13 N at the tip, well under the ~27 N that tips the robot -->
+      <limit lower="${-wing_qmax if sign > 0 else 0.0}" upper="${0.0 if sign > 0 else wing_qmax}" effort="8" velocity="1.5"/>  <!-- v11q: was 4.  Turning on the spot drags the caged sphere sideways (up to ~10 N of floor friction) and it pushed a wing open.  8 N m = ~27 N at the wing end, ~18 N where the tip holds the sphere; a blocked wing stops pushing (cage_sequencer), so it can't lean on a wall and tip the robot (~25 N at 0.3 m) -->
       <dynamics damping="0.5" friction="0.0"/>
     </joint>
     <link name="wing_tip_${side}_link">
@@ -345,7 +345,7 @@
       <origin xyz="${-(wing_len + tip_hx)} ${-sign*tip_off} 0"/>
       <axis xyz="0 0 1"/>
       <!-- left tip swings out anticlockwise (positive), right mirrors it -->
-      <limit lower="${0.0 if sign > 0 else -tip_qmax}" upper="${tip_qmax if sign > 0 else 0.0}" effort="2" velocity="1.5"/>
+      <limit lower="${0.0 if sign > 0 else -tip_qmax}" upper="${tip_qmax if sign > 0 else 0.0}" effort="6" velocity="1.5"/>  <!-- v11q: was 2 (~10 N at its end, less than the sliding sphere's push) -->
       <dynamics damping="0.3" friction="0.0"/>
     </joint>
   </xacro:macro>
