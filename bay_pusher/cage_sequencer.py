@@ -176,6 +176,8 @@ class WebCage:
     the wings help hold the sphere, the net is what cages it.
     """
 
+    BALL_BLOCK = 0.35          # rad (~20 deg): stopped this close to its target = the sphere, not a wall
+
     def __init__(self, seq=None, wing_tol=0.05, wing_timeout=3.5):
         self.seq = seq or CageSequencer()
         self.wing_tol, self.wing_timeout = wing_tol, wing_timeout
@@ -224,9 +226,13 @@ class WebCage:
                 self._wing_move = None
                 self.wing_note = (self.wing_note or '') if reached else ' (a side wing was blocked)'
                 if not reached:
-                    # v11q: hold where it got to instead of pushing on forever: with the stronger wings a
-                    # wing pressing on a wall could otherwise lean on the robot hard enough to tip it
-                    self.wing_target = tuple(wing_pos)
+                    # v11r: a wing stopped NEAR its target is pressing on the caged sphere (it sat a little
+                    # off-centre): keep pushing, which centres it - holding there (v11q) left a gap in the
+                    # ring.  A wing stopped FAR from its target is on a wall or pillar: hold where it got to,
+                    # so it can't lean on the robot hard enough to tip it.
+                    self.wing_target = tuple(
+                        t if abs(p - t) < self.BALL_BLOCK else p
+                        for p, t in zip(wing_pos, self.wing_target))
                 if self._pending:
                     self.seq.request(self._pending, pos, now)
                     self._pending = None

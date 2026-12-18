@@ -415,3 +415,14 @@ def test_a_blocked_wing_holds_where_it_got_to_instead_of_pushing_on():
     states, _ = run_web(cage, joints, wings, 'cage_large')
     assert states[-1].startswith('CAGED_LARGE') and 'blocked' in states[-1]
     assert cage.wing_target[:2] == pytest.approx(wings.pos[:2], abs=0.02)      # target = where it stopped
+
+
+def test_a_wing_stopped_by_the_off_centre_sphere_keeps_pushing_to_centre_it():
+    """v11r: video - the sphere sat a bit off-centre, one wing touched it short of closed and gave up,
+    leaving a gap in the ring.  Stopped close to its target = the sphere: keep pushing."""
+    import bay_pusher.cage_geometry as geo
+    closed = geo.wing_joints('closed')
+    cage, joints, wings = WebCage(), FakeCage(), FakeWings(stop_at=abs(closed[0]) - 0.15)   # 0.15 rad short
+    states, _ = run_web(cage, joints, wings, 'cage_large')
+    assert states[-1].startswith('CAGED_LARGE')
+    assert cage.wing_target[:2] == pytest.approx(closed[:2], abs=1e-6)       # still pushing to closed

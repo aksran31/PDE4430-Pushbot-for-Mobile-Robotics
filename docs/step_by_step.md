@@ -940,4 +940,8 @@ On GitHub they appear under **Tags** (next to the branch menu).
   wing and tip open - the cage still said "side wings closed". Where the tip holds it, the 4 N m wing gave
   only ~9 N and the 2 N m tip ~10 N. Now 8 N m and 6 N m (~18 N and ~30 N there). The robot is light (6.6 kg,
   ~25 N at 0.3 m tips it), so a wing that is blocked (a wall) now holds where it stopped instead of pushing on.
+* **v11r: a gap left in the ring.** Video: the sphere sat a little off-centre, one wing touched it short of
+  closed, and with v11q's "hold where it stopped" it stayed open ("a side wing was blocked"). Now a wing that
+  stopped within ~20 deg of closed is taken to be pressing on the sphere and keeps pushing (which centres it);
+  only a wing stopped further out - a wall or pillar - holds where it is.
 
