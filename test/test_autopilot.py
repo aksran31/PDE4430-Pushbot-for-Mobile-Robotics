@@ -629,3 +629,38 @@ def test_delivery_is_recorded_before_the_tidy_up_so_a_new_command_does_not_lose_
     with pytest.raises(Interrupted):
         run(ctl, arena, 200, event=interrupt)
     assert bay.contents == ['small_sphere']
+
+
+def test_big_sphere_not_seen_in_the_bay_is_not_recorded_as_delivered():
+    """It fell out unseen: recording it anyway made every later "deliver the big sphere" refuse."""
+    arena = Arena(objects={'large_sphere': (0, 0)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    bay = Bay.from_world(**BAY)
+    ctl = DeliverController('large_sphere', bay)
+
+    def vanish(a, c, t):
+        if c.state in ('EXIT', 'CHECK'):
+            a.obj['large_sphere'] = (-20.0, -20.0)          # rolled away, out of the camera's view
+    run(ctl, arena, 300, event=vanish)
+    assert 'large_sphere' not in bay.contents
+    assert bay.parking_problem('large_sphere') is None      # so it can be asked for again
+
+
+def test_seen_in_the_bay_it_is_recorded():
+    arena = Arena(objects={'large_sphere': (0, 0)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'large_sphere', 'CAGED_LARGE | done'
+    bay = Bay.from_world(**BAY)
+    run(DeliverController('large_sphere', bay), arena, 300)
+    assert bay.contents == ['large_sphere']
+
+
+def test_a_delivered_object_seen_outside_in_front_of_the_bay_is_forgotten():
+    bay = Bay.from_world(**BAY)
+    bay.contents = ['large_sphere']
+    assert not bay.outside_after_all('large_sphere', bay.point(0.6))       # inside: still delivered
+    assert not bay.outside_after_all('large_sphere', bay.point(2.0))       # "beyond the back wall": a
+    assert bay.contents == ['large_sphere']                                # half-hidden sphere, keep it
+    assert bay.outside_after_all('large_sphere', bay.point(-1.0))          # in front of the opening
+    assert bay.contents == []

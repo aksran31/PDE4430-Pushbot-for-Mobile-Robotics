@@ -842,6 +842,19 @@ class Bay:
         across = 0.22 if len(smalls_in) % 2 == 0 else -0.22
         return along, across
 
+    def outside_after_all(self, name, p):
+        """``name`` is recorded as in the bay but was just seen at map point ``p`` clearly in FRONT of the
+        opening (it rolled out): forget it was delivered.  True if it was forgotten.  (Only in front: a
+        sphere half hidden by a wall looks further away than it is - beyond the back wall - so that is not
+        taken as "outside".)"""
+        if name not in self.contents:
+            return False
+        along, _ = self.to_bay([p])[0]
+        if along < -0.4:
+            self.contents.remove(name)
+            return True
+        return False
+
     def parking_problem(self, target):
         """None if ``target`` can be parked, else why not."""
         smalls_in = [n for n in self.contents if n != 'large_sphere']
@@ -996,8 +1009,13 @@ class DeliverController:
                 self.state, self.message, self._sent = 'TUCK', 'in the bay' if seen else 'not in view - assuming it is in', False
                 # record it NOW, not after the tidy-up: a new command during the tuck (video: "4" pressed while
                 # the wings were folding) replaced this job, the delivery was never recorded, and "all three"
-                # went back into the bay to fetch the big sphere again
-                if self.target not in self.bay.contents:
+                # went back into the bay to fetch the big sphere again.
+                # The big sphere is only recorded if it was SEEN in the bay: from the opening it is always in
+                # view (0.6 m wide), so not seeing it means it fell out on the way - recording it anyway made
+                # every later "deliver it" refuse with "already in the bay".
+                if not seen and self.target == 'large_sphere':
+                    self.message = 'not in view - NOT counted as delivered (it may have fallen out)'
+                elif self.target not in self.bay.contents:
                     self.bay.contents.append(self.target)
             return 0.0, 0.0, None
 

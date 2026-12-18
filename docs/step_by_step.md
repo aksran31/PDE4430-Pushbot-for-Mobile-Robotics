@@ -900,4 +900,14 @@ On GitHub they appear under **Tags** (next to the branch menu).
   delivery is now recorded as soon as the object is confirmed in the bay, before the tidy-up. Also: a
   `headless:=true` launch option (the world's own Gazebo-without-window mode), and the console now shows what
   is ACTIVE (held drive key, autopilot job, cage creep or stopped) as well as the last key.
+* **v11f: "delivered" when it wasn't.** The big sphere fell out on the way in, the robot couldn't see it when it
+  looked back into the bay, assumed it was in, and from then on refused to deliver it ("already in the bay").
+  Now: the big sphere is only recorded as delivered if it is seen in the bay (from the opening it is always in
+  view); pressing an object's key or clicking it in RViz overrides an "already in the bay" record; and a
+  delivered object seen clearly in front of the bay opening is forgotten. Sightings inside the bay are still
+  ignored, so it never goes fetching inside the bay.
+* **v11g: phasing.** The sphere still went through the robot. In Gazebo, an object that sinks into a plate by
+  more than half its thickness is pushed out through the far side; with 1.2 cm collision plates that is only
+  6 mm. The net, cradle, wings and wing tips now collide as 3 cm plates, thickened away from the object (every
+  gap is unchanged: net 11-12 mm, wings and tips 8 mm; footprint 0.429 x 0.478 m). They look the same.
 
