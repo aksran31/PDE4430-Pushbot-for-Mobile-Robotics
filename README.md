@@ -475,15 +475,15 @@ in an iterative loop.
 
 **What Claude did**
 
-- Proposed the caging design (pull-in net, wings, wing tips) and wrote most of the code: the URDF, the ROS nodes,
+- Helped code parts of the code: the URDF, the ROS nodes,
   the autopilot state machines, the vision pipeline, the console and the test suite.
 - Diagnosed problems from my screenshots, logs and screen recordings of Gazebo runs, for example finding that the
   robot was opening its own cage after a LiDAR false alarm, and that the sphere could push a wing open while the
   robot turned.
-- Wrote and checked the supporting tools (footprint and stability checks) and drafted this README.
 
 **What I did**
 
+- Came up with the idea of the caging design (pull-in net, wings, wing tips). 
 - Set the requirements and design direction, chose between the options proposed, and decided which changes to
   keep or roll back (for example, returning to commit `e28eb97` when later changes made the large sphere less
   reliable).
@@ -496,7 +496,6 @@ in an iterative loop.
 Every change was tested in the Gazebo simulation, and the code is covered by 108 automated tests that run
 without ROS. I have reviewed the code and can explain how each part works.
 
-<!-- Edit this section so it matches exactly what you did and your university's AI-use policy. -->
 
 ---
 
