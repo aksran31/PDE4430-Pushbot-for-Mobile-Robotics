@@ -134,3 +134,15 @@ def test_caged_objects_are_seen_in_the_cage_spot():
     img = blank()
     draw_sphere(img, 'small_sphere', (1.5, 0.6, 0.10), 0.10)        # somewhere else: the cage is empty
     assert in_cage(find_blobs(img), CAM) == []
+
+
+@pytest.mark.parametrize('name, centre, radius', [('small_sphere', (2.0, -0.4, 0.10), 0.10),
+                                                  ('large_sphere', (4.0, -0.6, 0.30), 0.30),
+                                                  ('small_sphere', (5.0, 0.0, 0.10), 0.10)])
+def test_lite_camera_320x240_still_finds_objects(name, centre, radius):
+    """camera_lite:=true halves the image: the minimum blob size scales with it, positions stay good."""
+    img = blank()
+    draw_sphere(img, name, centre, radius)
+    small = cv2.resize(img, (320, 240), interpolation=cv2.INTER_AREA)
+    d = detect(small, CameraModel(width=320, height=240))[name]
+    assert math.hypot(d.x - centre[0], d.y - centre[1]) < 0.06 * centre[0]

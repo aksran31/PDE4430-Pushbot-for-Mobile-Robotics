@@ -57,6 +57,8 @@ Useful launch options:
 | `rviz:=false` | `true` | no RViz window |
 | `render_engine:=ogre2` | `ogre` | nicer rendering on native Ubuntu with a GPU (`ogre` is safer under WSL) |
 | `spawn_objects:=false` | `true` | empty arena (e.g. for a clean SLAM map) |
+| `headless:=true` | `false` | Gazebo without its own window (watch in RViz): the biggest speed-up under WSL |
+| `camera_lite:=true` | `false` | 320×240 camera at 5 Hz instead of 640×480 at 10 Hz: less rendering, higher real-time factor |
 
 ---
 
@@ -294,7 +296,7 @@ The ROS nodes are thin; the logic lives in plain Python modules, so it can be un
 | `X` | test: shuffle the objects to a random layout (world's spawner) |
 | `Z` | test: restart — objects back to start, cage in, drive home (does not reset SLAM: relaunch for a clean run) |
 
-The bottom lines show the drive gear, the last key pressed and what it does, the robot's real speed from `/odom`, the cage state with the cargo check, and the autopilot state.
+The bottom lines show the drive gear, what is **ACTIVE** right now (the drive key while it is held, the autopilot job, the cage creep, or "stopped"), the robot's real speed from `/odom`, the last key pressed, the cage state with the cargo check, and the autopilot state.
 
 ### RViz clicks
 * **2D Goal Pose:** click on the floor and drag. The robot drives there and faces the arrow.
@@ -314,7 +316,7 @@ ros2 topic echo /autopilot/state
 
 ```bash
 cd ~/ros2_ws/src/PDE4430-Pushbot-for-Mobile-Robotics
-python3 -m pytest test -q          # 88 tests, no ROS / Gazebo needed
+python3 -m pytest test -q          # 98 tests, no ROS / Gazebo needed
 ```
 
 * `test_cage.py`: cage geometry and clearances, the cage step sequence (pull-in, stalls, walls, release), wings,
@@ -393,6 +395,9 @@ the details and the build/run steps for each stage).
 | v8 | side web wings, wider casters, big sphere picked up facing the bay, net eased off before release, test keys | big sphere held at the sides; tip-over margin 6.6 → 12.5 cm |
 | v11 | back to the v8 "successful retaining" code, plus real speed + last key on the console, faster travel | robot reaches 0.5 m/s when empty-handed |
 | v11b | hinged wing tips that wrap round the front of the big sphere | sphere ringed all the way round: no side gap to roll out of |
+| v11c | LiDAR may only turn the bay estimate ~3.4° from the map | later objects go to the real bay after the big sphere is parked |
+| v11d | reverse-only stall rescue while carrying; optional lighter camera (`camera_lite:=true`) | no shaking the sphere loose on a pillar; faster simulation |
+| v11e | delivery recorded as soon as it is confirmed in the bay; `headless:=true`; console shows the ACTIVE key / job | a new command during the tidy-up no longer sends it back for a delivered object |
 
 Older versions are kept as git tags (`git tag`, then e.g. `git checkout v5`).
 

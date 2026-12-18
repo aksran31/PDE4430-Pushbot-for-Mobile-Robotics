@@ -576,3 +576,56 @@ def test_tilt_angle_from_the_imu():
 def test_unknown_target_is_rejected():
     with pytest.raises(ValueError):
         FetchController('banana')
+
+
+def test_lidar_cannot_turn_the_bay_away_from_the_map():
+    """Many wall sightings that all look a bit turned (e.g. the big sphere parked in the bay skews the fit)
+    may only turn the bay by Bay.WALL_TURN in total, never walk it round step by step."""
+    from bay_pusher.autopilot import Bay
+    bay = Bay((2.0, 0.0), 0.0)
+    true_yaw = 0.25                                    # walls that look 0.25 rad turned, every time
+    c, s = math.cos(true_yaw), math.sin(true_yaw)
+    walls = []
+    for k in range(131):                               # bay frame: two side walls and the back wall
+        a = k * Bay.WALL_LEN / 130
+        walls += [(a, Bay.SIDE_Y), (a, -Bay.SIDE_Y)]
+    for k in range(111):
+        walls.append((Bay.BACK_X, -Bay.SIDE_Y + k * 2 * Bay.SIDE_Y / 110))
+    pts = [(2.0 + a * c - y * s, a * s + y * c) for a, y in walls]       # turned about the opening; robot at 0,0
+    for _ in range(30):
+        bay.observe_walls((0.0, 0.0, 0.0), pts)
+    turned = abs(bay.heading - bay.map_heading)
+    assert 0.03 < turned <= 0.06 + 1e-9          # follows the walls a little (~3 deg), no further
+
+
+def test_stall_rescue_with_cargo_only_reverses():
+    from bay_pusher.autopilot import GoTo
+    """Jammed while carrying: the wiggle-free moves are reverses only (forward arcs / spins shook it loose)."""
+    g = GoTo((3.0, 0.0), carry_x=SEAT_X['large_sphere'])
+    pose, outs = (0.0, 0.0, 0.0), []
+    for k in range(400):                     # told to drive, never moves: a pillar holds it
+        lin, ang, _ = g.step(pose, k * 0.1, points=[(0.9, 0.2)])
+        if g._escape is not None:            # a rescue move (not ordinary steering)
+            outs.append((lin, ang))
+    assert g.stalls >= 2 and outs
+    assert all(lin < 0 for lin, _ in outs)   # only backwards: no forward arcs, no spins on the spot
+
+
+def test_delivery_is_recorded_before_the_tidy_up_so_a_new_command_does_not_lose_it():
+    """Video: "4" pressed while the wings were still folding after a delivery replaced the job before it
+    finished, the delivery was never recorded, and "all three" went back into the bay for the big sphere."""
+    arena = Arena(objects={'small_sphere': (1.747, 0.3)})
+    arena.pose = [1.5, 0.3, 0.0]
+    arena.caged, arena.cage_state = 'small_sphere', 'CAGED_SMALL | done'
+    bay = Bay.from_world(**BAY)
+    ctl = DeliverController('small_sphere', bay)
+
+    class Interrupted(Exception):
+        pass
+
+    def interrupt(arena, ctl, t):
+        if ctl.state == 'TUCK':
+            raise Interrupted          # a new command arrives during the tidy-up
+    with pytest.raises(Interrupted):
+        run(ctl, arena, 200, event=interrupt)
+    assert bay.contents == ['small_sphere']

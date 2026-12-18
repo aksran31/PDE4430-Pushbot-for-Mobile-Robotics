@@ -340,7 +340,8 @@ class GoTo:
         """One control step, with a stall watchdog round it: if the wheels are told to move but the robot has
         not moved (3 cm) or turned (0.1 rad) for STALL_TIME, something is holding it (a wall behind it, the
         cage caught on a pillar) - then it tries, in turn, an arc backwards, an arc forwards and a turn, each
-        for 1.5 s, away from the nearest obstacle."""
+        for 1.5 s, away from the nearest obstacle.  With something caged it only reverses (straight, then a
+        gentle arc): wiggling forwards or spinning against a pillar can shake the sphere out."""
         x, y, yaw = pose
         if self._escape is not None:
             if now < self._escape[0]:
@@ -356,8 +357,11 @@ class GoTo:
             self.stalls += 1
             near = [(px, py) for px, py in points or () if not (0.0 < px < self.carry_x + 0.08 and abs(py) < 0.36)]
             away = -1.0 if near and min(near, key=lambda q: math.hypot(*q))[1] > 0 else 1.0
-            lin, ang = [(-0.12, 0.4 * away), (0.10, 0.4 * away), (0.0, 0.5 * away)][(self.stalls - 1) % 3]
-            self._escape, self._ref, self._turn_dir = (now + 1.5, lin, ang), None, None
+            moves = [(-0.12, 0.4 * away, 1.5), (0.10, 0.4 * away, 1.5), (0.0, 0.5 * away, 1.5)]
+            if self.carry_x:                   # something caged: only reverse - forward arcs and spins against a
+                moves = [(-0.12, 0.0, 3.0), (-0.10, 0.25 * away, 2.0)]     # pillar shook the sphere loose
+            lin, ang, dur = moves[(self.stalls - 1) % len(moves)]
+            self._escape, self._ref, self._turn_dir = (now + dur, lin, ang), None, None
             self.detour.active = False
             return lin, ang, None
         return out
@@ -709,6 +713,7 @@ class Bay:
 
     def __init__(self, opening, heading, inner_width=1.0, inner_depth=1.2, strip_half=0.05):
         self.map_opening = tuple(opening)        # from the map: the anchor
+        self.map_heading = heading               # ... and its direction (the LiDAR may only tweak it a little)
         self.opening, self.heading = tuple(opening), heading
         self.inner_width, self.inner_depth, self.strip_half = inner_width, inner_depth, strip_half
         self.contents = []
@@ -746,6 +751,9 @@ class Bay:
     # wall centre lines in the bay frame (along = into the bay from the opening, across = to the left)
     SIDE_Y, BACK_X, WALL_LEN = 0.55, 1.25, 1.30
     WALL_SHIFT = 0.40                    # the LiDAR may move the map's bay position by this much at most
+    WALL_TURN = 0.06                     # ... and turn its direction by this much at most (rad, ~3.4 deg).
+    # Without this limit each wall fit could turn the bay a little more, and with the big sphere parked in the
+    # bay (its LiDAR points look like part of a wall) the estimate turned away and the next object went elsewhere.
 
     def contains(self, p, margin=0.0):
         """Is map point ``p`` inside the bay (past the opening, between the walls)?"""
@@ -802,7 +810,8 @@ class Bay:
         if d > self.WALL_SHIFT:
             return False                       # too far from the map: not the bay
         self.opening = (0.5 * self.opening[0] + 0.5 * new[0], 0.5 * self.opening[1] + 0.5 * new[1])
-        self.heading = wrap(self.heading + 0.5 * dyaw)
+        turned = clamp(wrap(self.heading + 0.5 * dyaw - self.map_heading), -self.WALL_TURN, self.WALL_TURN)
+        self.heading = wrap(self.map_heading + turned)
         return True
 
     def walls_both_sides(self, pose, rel_points, carry_x=0.0):
@@ -985,6 +994,11 @@ class DeliverController:
                 return 0.0, 0.0, None
             if seen or now - self._t > self.CHECK_TIME:
                 self.state, self.message, self._sent = 'TUCK', 'in the bay' if seen else 'not in view - assuming it is in', False
+                # record it NOW, not after the tidy-up: a new command during the tuck (video: "4" pressed while
+                # the wings were folding) replaced this job, the delivery was never recorded, and "all three"
+                # went back into the bay to fetch the big sphere again
+                if self.target not in self.bay.contents:
+                    self.bay.contents.append(self.target)
             return 0.0, 0.0, None
 
         if self.state == 'TUCK':
@@ -993,7 +1007,6 @@ class DeliverController:
                 return 0.0, 0.0, 'stow'
             if cage_state.startswith('STOWED'):
                 self.state, self.message = DONE, f'{self.target.replace("_", " ")} delivered'
-                self.bay.contents.append(self.target)
             return 0.0, 0.0, None
         return 0.0, 0.0, None
 

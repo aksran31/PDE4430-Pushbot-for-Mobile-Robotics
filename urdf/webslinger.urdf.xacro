@@ -34,6 +34,8 @@
   Units: metres, kilograms, radians.
 -->
 <robot name="webslinger" xmlns:xacro="http://www.ros.org/wiki/xacro">
+  <!-- camera_lite:=true  320x240 at 5 Hz instead of 640x480 at 10 Hz: less rendering, faster simulation -->
+  <xacro:arg name="camera_lite" default="false"/>
 
   <xacro:include filename="$(find bay_pusher)/urdf/inertial_macros.xacro"/>
 

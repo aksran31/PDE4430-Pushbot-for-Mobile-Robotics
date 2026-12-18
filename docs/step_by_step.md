@@ -884,4 +884,20 @@ On GitHub they appear under **Tags** (next to the branch menu).
   It swings open while the wing is still folded back, then the wing closes and the tip wraps round the front of
   the sphere 8 mm clear. Folding goes the other way round: wings back first, then the tips fold flat on the
   wings' inner faces. Footprint unchanged (0.429 × 0.464 m); `check_footprint.py` now checks the tips too.
+* **v11c: the red sphere went somewhere other than the bay.** The e28eb97 code let every LiDAR wall fit turn
+  the bay estimate a little more, with no limit. With the big sphere parked in the bay its LiDAR points skew the
+  fit, so the estimate slowly turned away and the next object was taken to the wrong place. The v10 limit is
+  back: the LiDAR may shift the bay by up to 0.4 m and turn it by at most 0.06 rad (~3.4°) from the map's bay.
+* **v11d: other layouts, and simulation speed.** (1) Jammed against a pillar while carrying, the stall rescue
+  used to wiggle forwards and spin, which could shake the sphere out. With something caged it now only reverses
+  (straight, then a gentle arc). (2) `camera_lite:=true` launch option: a 320x240 camera at 5 Hz instead of
+  640x480 at 10 Hz, so less rendering and a higher real-time factor. The vision's minimum blob size scales with
+  the image, and synthetic tests show the same accuracy out to 7 m. Off by default.
+* **v11e: the big sphere fetched back out of the bay.** Video: after delivering the big sphere, "4" (all three)
+  was pressed while the wings were still folding. The new job replaced the old one before it finished, and the
+  delivery was only recorded at the very end, so "all three" went into the bay after the big sphere again. Its
+  wings hit the bay wall and it drove off without the sphere, which looked like the sphere phasing out. A
+  delivery is now recorded as soon as the object is confirmed in the bay, before the tidy-up. Also: a
+  `headless:=true` launch option (the world's own Gazebo-without-window mode), and the console now shows what
+  is ACTIVE (held drive key, autopilot job, cage creep or stopped) as well as the last key.
 

@@ -6,6 +6,8 @@
     ros2 launch bay_pusher simulation.launch.py layout:=random            # objects somewhere new
     ros2 launch bay_pusher simulation.launch.py spawn_objects:=false      # empty arena (for a clean SLAM map)
     ros2 launch bay_pusher simulation.launch.py slam:=false               # no SLAM: autopilot uses odometry
+    ros2 launch bay_pusher simulation.launch.py camera_lite:=true         # lighter camera: faster simulation
+    ros2 launch bay_pusher simulation.launch.py headless:=true            # no Gazebo window: watch in RViz
 
 Then, in a second terminal (keyboard: drive + web cage):
     ros2 run bay_pusher spidey_console
@@ -51,13 +53,15 @@ def generate_launch_description():
     xacro_file = os.path.join(pkg, 'urdf', 'webslinger.urdf.xacro')
     bridge_config = os.path.join(pkg, 'config', 'bridge.yaml')
     rviz_config = os.path.join(pkg, 'config', 'sim.rviz')
-    robot_description = ParameterValue(Command(['xacro ', xacro_file]), value_type=str)
+    robot_description = ParameterValue(Command(['xacro ', xacro_file, ' camera_lite:=',
+                                                LaunchConfiguration('camera_lite')]), value_type=str)
 
     world = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(world_pkg, 'launch', 'assessment_bay.launch.py')),
         launch_arguments={'render_engine': LaunchConfiguration('render_engine'),
                           'layout': LaunchConfiguration('layout'),
-                          'spawn_objects': LaunchConfiguration('spawn_objects')}.items())
+                          'spawn_objects': LaunchConfiguration('spawn_objects'),
+                          'headless': LaunchConfiguration('headless')}.items())
 
     robot_state_publisher = Node(
         package='robot_state_publisher', executable='robot_state_publisher',
@@ -126,6 +130,10 @@ def generate_launch_description():
                               description='ogre (safe in WSL / virtual machines) or ogre2'),
         DeclareLaunchArgument('layout', default_value='fixed', description='object layout: fixed or random'),
         DeclareLaunchArgument('rviz', default_value='true', description='start RViz'),
+        DeclareLaunchArgument('headless', default_value='false',
+                              description='true = Gazebo without its window (watch in RViz): much faster under WSL'),
+        DeclareLaunchArgument('camera_lite', default_value='false',
+                              description='true = 320x240 camera at 5 Hz: less rendering, faster simulation'),
         DeclareLaunchArgument('slam', default_value='true',
                               description='run slam_toolbox: drift-corrected pose for the autopilot'),
         DeclareLaunchArgument('spawn_objects', default_value='true',

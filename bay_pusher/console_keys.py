@@ -95,6 +95,11 @@ class DriveKeys:
         """Called when the cage reports it has finished (CAGED / BLOCKED / STUCK ...)."""
         self._creep_since = None
 
+    def holding(self, now):
+        """True while a drive key is being held (pressed again within hold_timeout)."""
+        return self._motion != (0, 0) and self._last_press is not None and \
+            now - self._last_press <= self.hold_timeout
+
     @property
     def creeping(self):
         return self._creep_since is not None

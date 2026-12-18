@@ -36,7 +36,7 @@ RADIUS = {'large_sphere': 0.30, 'small_sphere': 0.10, 'cylinder': 0.10}
 #   computed position implies (a wrong-sized object at the computed distance would float or sink)
 ASPECT = {'large_sphere': (0.6, 1.6), 'small_sphere': (0.6, 1.6), 'cylinder': (1.2, 4.5)}
 CENTRE_Z = {'large_sphere': 0.30, 'small_sphere': 0.10, 'cylinder': 0.20}
-MIN_AREA = 60          # px: smaller blobs are noise or too far away to trust
+MIN_AREA = 60          # px at 640x480 (scaled with the image size): smaller blobs are noise or too far away
 
 
 @dataclass
@@ -144,7 +144,7 @@ def find_blobs(bgr):
             continue
         c = max(contours, key=cv2.contourArea)
         area = cv2.contourArea(c)
-        if area < MIN_AREA:
+        if area < MIN_AREA * (h * w) / (640.0 * 480.0):
             continue
         x, y, bw, bh = cv2.boundingRect(c)
         m = cv2.moments(c)
